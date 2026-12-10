@@ -1,0 +1,492 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath}
+\usepackage{newtxtext,newtxmath}   % Times text and math, as in IEEE publications
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+
+\newcommand{\Clip}{\operatorname{clip}}
+\newcommand{\Req}{\operatorname{Req}}
+
+\begin{document}
+
+\title{Subtopic-Level Skill Estimation and Prerequisite-Gated Problem Recommendation for Algorithmic Interview Practice: A Paired-Comparison Perspective}
+
+\author{\IEEEauthorblockN{Aryan Meshram}
+\IEEEauthorblockA{Indian Institute of Technology Gandhinagar\\
+Gandhinagar, Gujarat, India\\
+aryan.meshram@iitgn.ac.in}}
+
+\maketitle
+
+\begin{abstract}
+Students preparing for technical interviews typically learn data-structures-and-algorithms (DSA) topics from video lectures and then practise on online judges such as LeetCode, but have no principled way to decide which problems to attempt next. We present the design of a personal practice coach that (i) maps roughly 4{,}100 LeetCode problems onto a hand-curated taxonomy of 78 subtopics with explicit prerequisites, (ii) estimates a learner's skill in each subtopic from public and private judge data, and (iii) recommends problems that are restricted to subtopics the learner has studied, matched to the learner's level, and weighted toward problems that recur in interview preparation lists. We formalise the current estimator as a decomposable score built from solved volume, solved difficulty, attempt quality and inactivity, and the recommender as a product of weakness, difficulty-fit, importance and recency terms. We then re-examine the design through the lens of paired-comparison rating theory as surveyed by Glickman, treating each attempt as a ``game'' between a learner and a problem whose difficulty acts as a fixed anchor. This perspective exposes three weaknesses of the current estimator (no uncertainty, a systematically optimistic expected score, and ad hoc handling of hints and partial success) and motivates a Bayesian Bradley--Terry/Glicko model with per-subtopic rating deviations, hint effects modelled as an additive advantage, and uncertainty-aware recommendation via Thompson sampling. Finally, we discuss when reinforcement learning is, and is not, appropriate for this problem, and argue that a contextual bandit is the right first step.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Elo rating, Glicko, Bradley--Terry model, item response theory, knowledge tracing, recommender systems, adaptive learning, multi-armed bandits, reinforcement learning, programming education
+\end{IEEEkeywords}
+
+%======================================================================
+\section{Introduction}
+%======================================================================
+Online judges host thousands of algorithmic problems, and interview candidates commonly practise on them for months. Two questions recur for every learner: \emph{how good am I at each topic?} and \emph{what should I solve next?} Existing tools answer them poorly. Judges report only aggregate counts by coarse tag, and curated lists (e.g., NeetCode~150, Blind~75, LeetCode's Top Interview~150) are static and ignore what an individual has already mastered. A learner who has just watched a lecture on monotonic stacks has no tool that says ``these five problems, in this order, at your level''.
+
+This paper documents the mathematics of a practice coach built to answer those questions without requiring machine-learning infrastructure or large datasets. The coach serves a single learner, uses only data the judge exposes, and keeps every number explainable to the user. Its contributions are:
+\begin{enumerate}
+\item A \emph{prerequisite-gated} problem space: a taxonomy of 78 subtopics in 21 categories, a rule language that maps problems to subtopics, and a gating map from every judge tag to the subtopic it presupposes (Section~\ref{sec:taxonomy}).
+\item A \emph{decomposable skill estimator} that weights solved volume above recency, as requested by learners, and whose components are shown in the interface (Section~\ref{sec:skill}).
+\item A \emph{multiplicative recommender} combining weakness, a Gaussian difficulty-fit term, interview importance and a just-learned boost, plus a rate-limited revision policy (Section~\ref{sec:rec}).
+\item A critical re-reading of the estimator through classical chess-rating theory~\cite{glickman1995guide,elo1978rating} and a proposed Bayesian successor (Sections~\ref{sec:chess}--\ref{sec:v3}).
+\item A discussion of reinforcement learning (RL) for this setting, concluding that bandit methods are appropriate now and full RL later (Section~\ref{sec:rl}).
+\end{enumerate}
+We are explicit about what is and is not ``machine learning'' here: the current system is a hand-parameterised statistical model; Section~\ref{sec:eval} describes how its constants can be fitted by maximum likelihood once attempt logs accumulate.
+
+%======================================================================
+\section{Background and Related Work}
+%======================================================================
+\subsection{Paired-comparison models}
+Rating chess players is a paired-comparison problem: each game reveals which of two objects is ``preferred''~\cite{glickman1995guide}. The Bradley--Terry model~\cite{bradley1952rank} assumes that the probability that $A$ beats $B$ is a logistic function of the difference of their strengths; on the chess scale,
+\begin{equation}
+E_{AB} = \frac{1}{1+10^{(R_B-R_A)/400}}.
+\label{eq:elo-expected}
+\end{equation}
+The Thurstone--Mosteller model~\cite{thurstone1927law,mosteller1951remarks} replaces the logistic with a normal distribution; Stern showed the two are empirically indistinguishable~\cite{stern1992equivalent}, and the logistic form dominates in practice because it is more tractable~\cite{glickman1995guide}. Glickman's ``box of numbered slips'' metaphor makes the assumption concrete: every player draws a performance from a distribution of fixed shape whose \emph{centre} is the player's rating parameter, so the centre is all a system needs to track.
+
+\subsection{Elo updating, provisional ratings and shrinkage}
+Elo's update~\cite{elo1978rating} is
+\begin{equation}
+r_{\text{post}} = r_{\text{pre}} + K\,(S - S_{\text{exp}}),
+\label{eq:elo-update}
+\end{equation}
+where $S$ is the observed score and $S_{\text{exp}}$ the sum of~\eqref{eq:elo-expected} over games. Glickman shows that~\eqref{eq:elo-update} is approximately a weighted average of the previous rating and a \emph{performance rating}; with $K=32$ over four games the weights are about 94.7\% and 5.3\%~\cite{glickman1995guide}. It is therefore a linear approximation to exponential down-weighting of the past. For newcomers, a prior rating combined with a large $K$ implements \emph{shrinkage} toward the population mean~\cite{efron1977stein}, which corrects the optimism of a rating computed from a few lucky results.
+
+\subsection{Uncertainty: Glicko and TrueSkill}
+A rating is an \emph{estimate} of an unobservable parameter. Glickman emphasises that substituting estimates into~\eqref{eq:elo-expected} systematically overestimates the stronger side's expected score, as observed in 8{,}329 USCF games~\cite{glickman1995guide}. The Glicko system~\cite{glickman1999parameter} attaches a rating deviation (RD) to every rating, inflates it with inactivity, and damps expected scores by a factor $g(\text{RD})$; Glicko-2 adds a volatility term~\cite{glickman2001dynamic}. TrueSkill~\cite{herbrich2006trueskill} extends the Bayesian view to teams via message passing.
+
+\subsection{Item response theory and Elo in education}
+In psychometrics, the Rasch (one-parameter logistic) model~\cite{rasch1960probabilistic,lord1980applications} gives the probability that a person of ability $\theta$ answers an item of difficulty $b$ correctly as a logistic function of $\theta-b$, which is exactly~\eqref{eq:elo-expected} with the problem in the role of the opponent. Pel\'anek reviews the use of Elo as a lightweight online estimator of $\theta$ and $b$ in adaptive educational systems~\cite{pelanek2016elo}. Knowledge-tracing models estimate mastery as a hidden state, either with a hidden Markov model (BKT)~\cite{corbett1995knowledge} or with recurrent networks (DKT)~\cite{piech2015deep}; both need many interactions per skill.
+
+\subsection{Sequencing and reinforcement learning}
+Choosing the next exercise is a sequential decision problem. Multi-armed bandits that track learning progress within a zone of proximal development~\cite{vygotsky1978mind} have been used in intelligent tutoring~\cite{clement2015bandits}, and Doroudi \emph{et~al.} review RL for instructional sequencing, noting that the choice of reward is the crux~\cite{doroudi2019reward}. Wilson \emph{et~al.} show that, for a broad class of learners, training is fastest at an error rate of about 15.9\%~\cite{wilson2019eighty}.
+
+%======================================================================
+\section{System Overview and Data}
+\label{sec:overview}
+%======================================================================
+Fig.~\ref{fig:pipeline} shows the pipeline. A collector downloads, through the judge's GraphQL interface, every problem with its title, difficulty label, acceptance rate, likes, dislikes and topic tags; the learner's per-tag solved counts, Easy/Medium/Hard totals and contest rating; and the learner's last 20 submissions (with verdicts) and last 20 accepted solutions. If the learner supplies a session cookie, the collector additionally obtains the complete solved list and the full submission history of each recently solved problem. Interview lists are taken from NeetCode's public data~\cite{neetcode} and from the judge's own study plans; contest-derived problem difficulties come from a community dataset~\cite{zerotrac}.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, align=center, font=\footnotesize, minimum width=2.25cm, minimum height=0.7cm},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+\node[box] (judge) {Judge data\\(GraphQL)};
+\node[box, right=0.45cm of judge] (lists) {Interview lists,\\problem ratings};
+\node[box, below=0.45cm of judge] (map) {Taxonomy\\mapping (\S\ref{sec:taxonomy})};
+\node[box, right=0.45cm of map] (skill) {Skill model\\(\S\ref{sec:skill})};
+\node[box, below=0.45cm of map] (rec) {Recommender\\(\S\ref{sec:rec})};
+\node[box, right=0.45cm of rec] (llm) {Language layer\\(\S\ref{sec:nl})};
+\draw[arr] (judge) -- (map);
+\draw[arr] (lists) -- (map);
+\draw[arr] (map) -- (skill);
+\draw[arr] (judge) -- (skill);
+\draw[arr] (skill) -- (rec);
+\draw[arr] (map) -- (rec);
+\draw[arr] (llm) -- (rec);
+\end{tikzpicture}
+\caption{Data flow. Numbers decide which problems are shown; the optional language model only translates requests into filters and explains results.}
+\label{fig:pipeline}
+\end{figure}
+
+%======================================================================
+\section{Problem Model}
+%======================================================================
+\subsection{Difficulty}
+Each problem $p$ receives a difficulty $b_p$ on the chess-like scale. When a contest-derived rating $r^{\text{c}}_p$ exists (about 2{,}650 of 4{,}138 problems), $b_p=r^{\text{c}}_p$. Otherwise
+\begin{equation}
+b_p = \beta(d_p) + 8\,(50 - a_p),
+\label{eq:difficulty}
+\end{equation}
+where $d_p\in\{\text{Easy},\text{Medium},\text{Hard}\}$, $\beta=(1250,1650,2100)$ and $a_p$ is the acceptance rate in percent; lower acceptance implies a harder problem. Problem ratings play the role that Glickman suggests for fixed-strength chess programs: \emph{anchors} whose strength does not drift~\cite{glickman1995guide}. Because learner ratings are always measured against anchors, the scale cannot inflate or deflate as the learner improves.
+
+\subsection{Interview importance}
+Let $L(p)$ be the set of curated lists containing $p$ with weights $w_\ell$ (Table~\ref{tab:lists}), and let $\lambda_p,\delta_p$ be likes and dislikes. Popularity is
+\begin{equation}
+\pi_p = \Clip\!\left(\tfrac{\log_{10}\lambda_p - 2}{3}, 0, 1\right)\cdot \frac{\lambda_p}{\lambda_p+\delta_p},
+\end{equation}
+so 100 likes contribute nothing and $10^5$ likes contribute fully, scaled by approval. Importance is
+\begin{equation}
+I_p = \min\!\Big(3,\; \textstyle\sum_{\ell\in L(p)} w_\ell + 0.8\,\pi_p\Big).
+\label{eq:importance}
+\end{equation}
+
+\begin{table}[t]
+\caption{Curated-list weights $w_\ell$ used in~\eqref{eq:importance}}
+\label{tab:lists}
+\centering
+\begin{tabular}{lc}
+\toprule
+List & $w_\ell$ \\
+\midrule
+NeetCode 150 / Top Interview 150 & 1.0 \\
+LeetCode 75 / Top 100 Liked & 0.8 \\
+Blind 75 (in addition to NeetCode 150) & 0.5 \\
+NeetCode All (450) & 0.3 \\
+DP, binary-search and graph study plans & 0.3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%======================================================================
+\section{Subtopic Taxonomy and Gating}
+\label{sec:taxonomy}
+%======================================================================
+Judge tags are too coarse (``Dynamic Programming'' covers knapsack, LIS and interval DP alike) and too fine in places (175 tags, many rare). We therefore define a set $\mathcal{S}$ of 78 subtopics in 21 roadmap-ordered categories, each with a prerequisite set $\text{pre}(s)\subseteq\mathcal{S}$ and natural-language aliases.
+
+\subsection{Matching}
+A subtopic owns rules of four kinds: tag rules (all of / any of / none of a tag set), a case-insensitive title regular expression, membership in a named study-plan group (e.g., ``Knapsack''), and explicit problem identifiers. The \emph{trained set} $M(p)\subseteq\mathcal{S}$ is the set of subtopics with at least one matching rule. A \emph{gate map} $\gamma$ sends every judge tag $t$ to the subtopic it presupposes (e.g., Dynamic Programming $\mapsto$ 1-D DP basics). The \emph{required set} is
+\begin{equation}
+\Req(p) = M(p) \cup \{\gamma(t) : t \in T(p)\},
+\end{equation}
+where $T(p)$ are the tags of $p$. If $M(p)$ contains only always-known subtopics, the gate subtopics are used as $M(p)$.
+
+\subsection{Eligibility}
+Let $K$ be the subtopics the learner marked as known at sign-up or later, and let $\overline{K}$ be its closure under prerequisites together with the always-known basics. A problem is eligible only if
+\begin{equation}
+\Req(p) \subseteq \overline{K}.
+\label{eq:eligible}
+\end{equation}
+Closure matters: when a learner marks Dijkstra's algorithm as learned, its chain (graph BFS, graph DFS, tree traversals, recursion, heaps) is added; otherwise every Dijkstra problem would remain blocked by its \emph{graph} tag.
+
+\subsection{Learn-next queue}
+The frontier $U=\{s\notin\overline{K}:\text{pre}(s)\subseteq\overline{K}\}$ is offered in roadmap order, each with the number of curated-list problems it would unlock.
+
+%======================================================================
+\section{Current Skill Model}
+\label{sec:skill}
+%======================================================================
+For each known subtopic $s$ the estimator computes
+\begin{equation}
+R_s = B + V_s + D_s + Q_s, \qquad \tilde R_s = R_s - \rho_s,
+\label{eq:rating}
+\end{equation}
+with base $B=1200$; components are defined below and summarised in Table~\ref{tab:components}. Ratings are recomputed from all stored data after every change, not updated incrementally, which makes every change (e.g., marking a hint) exactly reversible.
+
+\subsection{Solved volume}
+Let $\mathcal{P}_s$ be the tracked solved problems in $s$. With a full solved list, $n_s=|\mathcal{P}_s|$. Otherwise the per-tag counts $c_t$ are distributed with \emph{tag shares}
+\begin{equation}
+\sigma_{s,t} = \frac{|\{p : t\in T(p),\, s\in M(p)\}|}{|\{p : t\in T(p)\}|},
+\end{equation}
+and $n_s=\max\!\big(|\mathcal{P}_s|,\ \mathrm{round}(\max_t c_t\,\sigma_{s,t})\big)$. For example, if a learner has solved 136 Dynamic Programming problems and 7\% of DP problems train LIS, the LIS estimate is about 10. Volume saturates exponentially:
+\begin{equation}
+V_s = V_{\max}\big(1-e^{-n_s/\tau_V}\big), \quad V_{\max}=350,\ \tau_V=20.
+\label{eq:volume}
+\end{equation}
+
+\subsection{Solved difficulty with shrinkage}
+Let $\mu_0$ be a profile prior from the learner's Easy/Medium/Hard totals $(e,m,h)$,
+\begin{equation}
+\mu_0 = \frac{1250e + 1650m + 2100h}{e+m+h},
+\end{equation}
+averaged with the contest rating when at least three contests were played. With $\bar b_k$ the mean of the $k\le10$ hardest tracked solves in $s$, the shrunken difficulty is
+\begin{equation}
+\hat b_s = \frac{k\,\bar b_k + \kappa\,\mu_0}{k+\kappa}, \quad \kappa=5,
+\label{eq:shrink}
+\end{equation}
+which is precisely Glickman's provisional-rating argument~\cite{glickman1995guide}: few observations are pulled toward the prior. Then
+\begin{equation}
+D_s = \Clip\!\big(0.8(\hat b_s-1500),\,-200,\,350\big)\big(1-e^{-n_s/10}\big),
+\end{equation}
+so difficulty only counts once the learner has volume in the subtopic.
+
+\subsection{Attempt quality}
+Attempts carrying a signal (known tries, a hint flag, or a give-up) receive a score $y_i$ (Table~\ref{tab:outcomes}). With $R^0_s=B+V_s+D_s$ and the Elo expectation $E_i = (1+10^{(b_{p_i}-R^0_s)/400})^{-1}$,
+\begin{equation}
+Q_s = \Clip\!\Big(300\cdot\tfrac{1}{m}\textstyle\sum_{i=1}^{m}(y_i - E_i),\,-150,\,150\Big)\frac{m}{m+4},
+\label{eq:quality}
+\end{equation}
+where $m$ is the number of signal-bearing attempts; the factor $m/(m+4)$ is again shrinkage.
+
+\begin{table}[t]
+\caption{Outcome scores $y_i$ in~\eqref{eq:quality}}
+\label{tab:outcomes}
+\centering
+\begin{tabular}{lc}
+\toprule
+Outcome & $y_i$ \\
+\midrule
+Accepted on first try & 1.00 \\
+Accepted, tries unknown & 0.90 \\
+Accepted in 2--3 tries & 0.80 \\
+Accepted in 4+ tries & 0.65 \\
+Accepted with a hint & 0.55 \\
+Gave up & 0.00 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Inactivity}
+With $\Delta_s$ days since the last dated attempt in $s$,
+\begin{equation}
+\rho_s = \min\big(80,\ \max(0,\ \Delta_s - 30)\big).
+\end{equation}
+The overall level is the volume-weighted mean $\bar R = \sum_s \tilde R_s(1+n_s)/\sum_s(1+n_s)$.
+
+\begin{table}[t]
+\caption{Components of~\eqref{eq:rating} and their ranges}
+\label{tab:components}
+\centering
+\begin{tabular}{lll}
+\toprule
+Term & Meaning & Range \\
+\midrule
+$V_s$ & how many solved & $[0, 350]$ \\
+$D_s$ & how hard they were & $[-200, 350]$ \\
+$Q_s$ & tries / hints / give-ups & $[-150, 150]$ \\
+$\rho_s$ & inactivity & $[0, 80]$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Worked example}
+For a strong public profile ($\mu_0\approx1941$), a subtopic with $n_s\approx152$ solves has $V_s=350$, $D_s=331$ and $\tilde R_s\approx1878$; a subtopic with $n_s\approx2$ has $V_s=33$, $D_s=63$ and $R_s\approx1297$. Volume and difficulty dominate, and inactivity changes ratings by at most 80 points, which reflects the stated preference of learners that counts outweigh recency. Fig.~\ref{fig:volume} plots~\eqref{eq:volume}.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.95\columnwidth, height=4.2cm, xlabel={solved problems $n_s$}, ylabel={points},
+  xmin=0, xmax=120, ymin=0, ymax=380, legend pos=south east, legend style={font=\scriptsize},
+  tick label style={font=\scriptsize}, label style={font=\footnotesize}]
+\addplot[thick, domain=0:120, samples=100] {350*(1-exp(-x/20))};
+\addlegendentry{$V_s$}
+\addplot[thick, dashed, domain=0:120, samples=100] {350*(1-exp(-x/10))};
+\addlegendentry{$D_s$ (at cap)}
+\end{axis}
+\end{tikzpicture}
+\caption{Volume term and the maximal difficulty term as functions of solved count.}
+\label{fig:volume}
+\end{figure}
+
+%======================================================================
+\section{Recommendation}
+\label{sec:rec}
+%======================================================================
+\subsection{Scoring}
+For an eligible, unsolved, non-hidden problem $p$ with trained set $M(p)$, let $\ell_p$ be the mean of $\tilde R_s$ over $s\in M(p)$ (unknown subtopics default to $\bar R-150$), $s^\star$ the weakest of them, and $g_p=\bar R - \tilde R_{s^\star}$. The score is
+\begin{equation}
+\begin{aligned}
+\text{score}(p) ={} & \underbrace{\frac{1}{1+e^{-g_p/120}}}_{\text{weakness}}
+\cdot \underbrace{e^{-\left(\frac{b_p-(\ell_p+100)}{220}\right)^2}}_{\text{fit}} \\
+& \cdot \underbrace{(1+1.5\,I_p)}_{\text{importance}} \cdot \beta_p,
+\end{aligned}
+\label{eq:score}
+\end{equation}
+with $\beta_p=1.8$ if $p$ trains a subtopic marked learned in the last 14 days and 1 otherwise. The fit term peaks 100 points above the learner's level (Fig.~\ref{fig:fit}). Under~\eqref{eq:elo-expected}, a problem 100 points above the learner is solved cleanly with probability $0.36$; we return to this choice in Section~\ref{sec:v3}.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.95\columnwidth, height=4.0cm, xlabel={$b_p-\ell_p$ (points)}, ylabel={fit},
+  xmin=-500, xmax=700, ymin=0, ymax=1.08, tick label style={font=\scriptsize}, label style={font=\footnotesize}]
+\addplot[thick, domain=-500:700, samples=150] {exp(-((x-100)/220)^2)};
+\end{axis}
+\end{tikzpicture}
+\caption{Difficulty-fit term of~\eqref{eq:score}: a Gaussian centred 100 points above the learner's level, i.e., in a zone of proximal development~\cite{vygotsky1978mind}.}
+\label{fig:fit}
+\end{figure}
+
+\subsection{Diversity and revision}
+At most two problems per focus subtopic appear in a list. A subtopic is \emph{stale} if the learner has solved problems in it but has not practised it for 30 days and it was not marked learned recently. Stale subtopics are ranked by fewest solves, then longest idle. At most two of eight slots are revision slots: one new problem from the most neglected stale subtopics, and at most one previously solved problem whose last solve is older than 60 days. Revision picks are labelled and placed last. Algorithm~\ref{alg:rec} summarises the procedure.
+
+\begin{algorithm}[t]
+\caption{Recommendation}
+\label{alg:rec}
+\begin{algorithmic}[1]
+\Require known set $\overline{K}$, ratings $\tilde R$, limit $N$
+\State $C \gets \{p : \Req(p)\subseteq\overline{K},\ p \text{ not hidden}\}$
+\State $F \gets$ unsolved problems in $C$, sorted by~\eqref{eq:score}
+\State $\mathcal{Z} \gets$ stale subtopics; $\text{rev}\gets[\,]$
+\If{no filter is active}
+  \State append to rev the best $p\in F$ training some $s\in\mathcal{Z}$
+  \State append to rev the best $p$ solved $>60$ days ago training $\mathcal{Z}$
+\EndIf
+\State main $\gets$ top of $F$ with $\le2$ per focus subtopic, until $|\text{main}|+|\text{rev}|=N$
+\State \Return main $\Vert$ rev
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Natural-language requests}
+\label{sec:nl}
+Requests such as ``three medium DP problems for interviews'' are translated into a filter (subtopics, difficulty set, interview-only flag, count). With an API key, a language model fills a JSON schema whose subtopic field is an enumeration of the 78 identifiers, so it cannot invent a subtopic; without a key, a rule-based parser recognises difficulty words, numbers, interview phrases and subtopic aliases. In both cases the filter is applied to the scored list of~\eqref{eq:score}, so every result is a real, eligible problem.
+
+%======================================================================
+\section{Lessons from Chess Rating Theory}
+\label{sec:chess}
+%======================================================================
+Table~\ref{tab:mapping} maps the chess setting onto practice. The mapping is close: an attempt is a game between a learner-subtopic and a problem, and the problem's difficulty is an anchor with known strength.
+
+\begin{table}[t]
+\caption{Chess rating concepts and their practice analogues}
+\label{tab:mapping}
+\centering
+\begin{tabular}{p{0.38\columnwidth}p{0.50\columnwidth}}
+\toprule
+Chess~\cite{glickman1995guide} & Practice coach \\
+\midrule
+Player strength & Learner skill in one subtopic \\
+Opponent & Problem, with difficulty $b_p$ \\
+Game score $1,\tfrac12,0$ & Clean solve, solve after retries, give-up \\
+Advantage of white & Using a hint or editorial \\
+Draw model (Rao--Kupper) & Partial success (solved with retries) \\
+Provisional rating & Subtopic with few or estimated solves \\
+Fixed-strength programs as anchors & Problem ratings from contests \\
+Rating deflation & Not possible: anchors do not move \\
+Reward/punishment perception & Discouragement from falling numbers \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Reading the current estimator against Glickman's survey reveals five issues.
+
+\emph{1) Estimates are treated as parameters.} $R_s$ is reported as a single number. A subtopic estimated from LeetCode's tag counts with zero tracked attempts is as ``certain'' as one with 50 logged attempts. Glickman's central recommendation is to report a variability measure with every rating~\cite{glickman1995guide}.
+
+\emph{2) Expected scores are optimistic.} Quality~\eqref{eq:quality} and fit~\eqref{eq:score} plug point estimates into a nonlinear curve. By Jensen's inequality, when the rating is uncertain the true expected score is closer to $0.5$ than the formula predicts; this is the explanation Glickman gives for USCF data in which favourites underperform~\eqref{eq:elo-expected} at every rating gap. Fig.~\ref{fig:expected} illustrates the effect.
+
+\emph{3) Hints and retries are ad hoc.} Table~\ref{tab:outcomes} assigns hand-picked scores. Glickman's treatment of the white advantage suggests a principled alternative: a hint adds a constant $C$ to the learner's strength in that attempt~\cite{davidson1977extending}, and a solve with retries is a ``draw'' governed by a closeness threshold~\cite{rao1967ties}.
+
+\emph{4) Inactivity lowers the mean.} The rust term subtracts points. Glickman argues that inactivity should primarily make a rating \emph{less certain} rather than lower~\cite{glickman1995guide}. For learning, forgetting is real~\cite{ebbinghaus1913memory}, so a small mean decay is defensible, but uncertainty growth should be the main effect.
+
+\emph{5) Falling numbers discourage.} Glickman documents players leaving tournaments to protect their ratings and advocates achievement-only ``titles''~\cite{glickman1995guide}. A coach should avoid ratings floors and instead show uncertainty bands and milestones that can only be gained.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.95\columnwidth, height=4.4cm, xlabel={$R-b$ (points)}, ylabel={expected score},
+  xmin=-600, xmax=600, ymin=0, ymax=1, legend pos=south east, legend style={font=\scriptsize},
+  tick label style={font=\scriptsize}, label style={font=\footnotesize}]
+\addplot[thick, domain=-600:600, samples=120] {1/(1+10^(-x/400))};
+\addlegendentry{RD $=0$ (Elo)}
+\addplot[thick, dashed, domain=-600:600, samples=120] {1/(1+10^(-0.844*x/400))};
+\addlegendentry{RD $=200$}
+\addplot[thick, dotted, domain=-600:600, samples=120] {1/(1+10^(-0.669*x/400))};
+\addlegendentry{RD $=350$}
+\end{axis}
+\end{tikzpicture}
+\caption{Expected score with uncertainty damping $g(\mathrm{RD})$ from~\eqref{eq:g}. Ignoring uncertainty overstates confidence in both directions.}
+\label{fig:expected}
+\end{figure}
+
+%======================================================================
+\section{Proposed Model: Bayesian Bradley--Terry with Rating Deviations}
+\label{sec:v3}
+%======================================================================
+We propose replacing~\eqref{eq:rating} with a per-subtopic Glicko model~\cite{glickman1999parameter} in which each problem is an opponent of known strength.
+
+\subsection{State and prior}
+Each known subtopic carries $(\mu_s,\phi_s)$, a rating and a rating deviation. The prior is $\mu_s=\mu_0$ from the profile and $\phi_s=350$. If only a tag-share estimate $n_s$ is available, it is treated as $n_s$ pseudo-wins against problems of typical difficulty in $s$, which raises $\mu_s$ and shrinks $\phi_s$ but less than real attempts would.
+
+\subsection{Update}
+With $q=\ln 10/400$, each problem $j$ attempted in a rating period has difficulty $b_j$ and its own deviation $\phi_j$ (about 50 for contest-rated problems, 200 for problems rated by~\eqref{eq:difficulty}). Define
+\begin{equation}
+g(\phi) = \frac{1}{\sqrt{1+3q^2\phi^2/\pi^2}},
+\label{eq:g}
+\end{equation}
+\begin{equation}
+E_j = \frac{1}{1+10^{-g(\phi_j)(\mu_s + C h_j - b_j)/400}},
+\label{eq:glicko-expected}
+\end{equation}
+where $h_j\in\{0,1\}$ indicates a hint and $C$ is the hint advantage. Then
+\begin{align}
+d^2 &= \Big[q^2 \textstyle\sum_j g(\phi_j)^2 E_j (1-E_j)\Big]^{-1}, \label{eq:d2}\\
+\mu_s' &= \mu_s + \frac{q}{1/\phi_s^2 + 1/d^2} \textstyle\sum_j g(\phi_j)(y_j - E_j), \label{eq:mu}\\
+\phi_s' &= \big(1/\phi_s^2 + 1/d^2\big)^{-1/2}. \label{eq:phi}
+\end{align}
+Equation~\eqref{eq:mu} has the same shape as Elo's~\eqref{eq:elo-update}, but the effective $K$ is large when the subtopic is uncertain and small when it is well measured, exactly as Glickman recommends~\cite{glickman1995guide}. Solved volume still matters: every solve is a win against a known anchor, so many solves raise $\mu_s$ and shrink $\phi_s$. Unlike~\eqref{eq:volume}, the gain from a solve depends on its difficulty relative to the learner, so ten easy problems count for less than ten hard ones.
+
+\subsection{Outcomes}
+For tries we propose a Rao--Kupper threshold model~\cite{rao1967ties}: with a closeness parameter $\Theta$,
+\begin{align}
+P(\text{clean}) &= \big(1+10^{(b_j + \Theta - \mu_s)/400}\big)^{-1},\\
+P(\text{give up}) &= \big(1+10^{(\mu_s + \Theta - b_j)/400}\big)^{-1},
+\end{align}
+with the remaining probability assigned to ``solved after retries''. With a session cookie, problems the judge marks as attempted but unsolved provide genuine losses, which removes the bias of observing only successes.
+
+\subsection{Time}
+Between sessions the deviation grows, $\phi_s \gets \min\!\big(\sqrt{\phi_s^2 + c^2 t},\,350\big)$, with $t$ in days and $c$ chosen so that an unpractised subtopic returns to near-provisional uncertainty after about a year. A small optional mean decay models forgetting~\cite{ebbinghaus1913memory}. Past attempts may also be down-weighted exponentially with a half-life, which Glickman prefers to the linear weighting of the PCA system~\cite{glickman1995guide}.
+
+\subsection{Uncertainty-aware recommendation}
+The predicted probability of a clean solve combines both deviations,
+\begin{equation}
+\hat p_j = \Big(1+10^{-g\left(\sqrt{\phi_s^2+\phi_j^2}\right)(\mu_s-b_j)/400}\Big)^{-1},
+\end{equation}
+and the fit term becomes a function of $\hat p_j$ centred on a target $p^\star$. The current design implicitly targets $p^\star\approx0.36$ for a clean solve; the 85\% rule~\cite{wilson2019eighty} suggests a much higher success rate for efficient learning. Because a clean solve is stricter than an eventual solve, we suggest $p^\star\in[0.5,0.7]$ for clean solves as a tunable starting point. Finally, sampling $\tilde\mu_s\sim\mathcal{N}(\mu_s,\phi_s^2)$ for every request before scoring (Thompson sampling~\cite{thompson1933likelihood}) automatically explores subtopics whose level is uncertain.
+
+%======================================================================
+\section{Can Reinforcement Learning Help?}
+\label{sec:rl}
+%======================================================================
+Problem selection can be cast as a Markov decision process $(\mathcal{X},\mathcal{A},P,r,\gamma)$~\cite{sutton2018reinforcement}: the state $x_t$ is the posterior $\{(\mu_s,\phi_s)\}$ with the known and solved sets; an action is an eligible problem; the transition is the learner's attempt and any learning it causes; and the reward is learning progress, for instance $\sum_s(\mu_s^{t+1}-\mu_s^{t})$, a reduction in uncertainty, or later success on held-out interview problems. A policy maximising discounted reward would trade off practice, revision and exploration.
+
+The obstacles are practical. A single learner produces a few interactions per day, which is orders of magnitude less than model-free RL needs. Rewards are delayed and noisy, and Doroudi \emph{et~al.} report that the reward definition largely determines whether RL helps~\cite{doroudi2019reward}. Off-policy evaluation of a new policy is also hard without many users.
+
+Three tiers are therefore realistic. (i) \emph{Now:} a contextual bandit, i.e., Thompson sampling over $(\mu_s,\phi_s)$ as in Section~\ref{sec:v3}, or a progress-based bandit over (subtopic, difficulty offset) arms in the style of ZPDES~\cite{clement2015bandits}. (ii) \emph{Next:} model-based planning, using the Bayesian skill model as a simulator to evaluate sequencing policies before showing them to a learner. (iii) \emph{With many users:} offline RL on logged trajectories, and knowledge-tracing models such as DKT~\cite{piech2015deep} as richer state representations. In short, RL is applicable here, but the bandit is the version that the available data can support.
+
+%======================================================================
+\section{Evaluation Plan}
+\label{sec:eval}
+%======================================================================
+The current system has not been evaluated empirically; its constants were set by hand and sanity-checked on public profiles. Every attempt is logged with the model's prediction at the time, which enables three evaluations: (1) calibration curves of predicted versus observed clean-solve rates per rating gap, mirroring Glickman's analysis of USCF games~\cite{glickman1995guide}; (2) Brier score and log loss of the current estimator against the proposed Glicko model; and (3) maximum-likelihood fitting of $C$, $\Theta$, $c$ and the targets of~\eqref{eq:score}. For recommendations, an A/B comparison of time-to-solve and retention on revision problems would measure whether the policy improves learning rather than merely predicting it.
+
+%======================================================================
+\section{Limitations}
+%======================================================================
+Subtopic matching relies partly on title heuristics and can misassign problems. Problem difficulties are contest-derived for about two thirds of problems and estimated for the rest. Without a session cookie, solved counts per subtopic are estimates and attempt histories cover only the last 20 submissions. Learning gains and forgetting are modelled crudely, and the system serves a single learner, so population effects (e.g., calibrating problem difficulties from learners' data) are out of scope.
+
+%======================================================================
+\section{Conclusion}
+%======================================================================
+We described the mathematics of a practice coach that gates problems by learned prerequisites, estimates per-subtopic skill from volume, difficulty and attempt quality, and recommends interview-relevant problems in the learner's zone of proximal development. Viewed as a paired-comparison system with problems as fixed anchors, the design inherits both the strengths and the known pitfalls of Elo-style rating. The proposed Bayesian successor addresses the main pitfalls by representing uncertainty explicitly, and turns recommendation into a bandit problem that RL methods can later extend.
+
+%======================================================================
+\begin{thebibliography}{99}
+\bibitem{glickman1995guide} M. E. Glickman, ``A comprehensive guide to chess ratings,'' \emph{American Chess Journal}, vol.~3, pp.~59--102, 1995.
+\bibitem{elo1978rating} A. E. Elo, \emph{The Rating of Chessplayers, Past and Present}. New York, NY, USA: Arco, 1978.
+\bibitem{bradley1952rank} R. A. Bradley and M. E. Terry, ``Rank analysis of incomplete block designs: I. The method of paired comparisons,'' \emph{Biometrika}, vol.~39, no.~3/4, pp.~324--345, 1952.
+\bibitem{thurstone1927law} L. L. Thurstone, ``A law of comparative judgment,'' \emph{Psychological Review}, vol.~34, no.~4, pp.~273--286, 1927.
+\bibitem{mosteller1951remarks} F. Mosteller, ``Remarks on the method of paired comparisons: I. The least squares solution assuming equal standard deviations and equal correlations,'' \emph{Psychometrika}, vol.~16, no.~1, pp.~3--9, 1951.
+\bibitem{stern1992equivalent} H. Stern, ``Are all linear paired comparison models empirically equivalent?'' \emph{Mathematical Social Sciences}, vol.~23, no.~1, pp.~103--117, 1992.
+\bibitem{efron1977stein} B. Efron and C. Morris, ``Stein's paradox in statistics,'' \emph{Scientific American}, vol.~236, no.~5, pp.~119--127, 1977.
+\bibitem{glickman1999parameter} M. E. Glickman, ``Parameter estimation in large dynamic paired comparison experiments,'' \emph{Journal of the Royal Statistical Society: Series C (Applied Statistics)}, vol.~48, no.~3, pp.~377--394, 1999.
+\bibitem{glickman2001dynamic} M. E. Glickman, ``Dynamic paired comparison models with stochastic variances,'' \emph{Journal of Applied Statistics}, vol.~28, no.~6, pp.~673--689, 2001.
+\bibitem{herbrich2006trueskill} R. Herbrich, T. Minka, and T. Graepel, ``TrueSkill: A Bayesian skill rating system,'' in \emph{Advances in Neural Information Processing Systems 19}, 2006, pp.~569--576.
+\bibitem{rasch1960probabilistic} G. Rasch, \emph{Probabilistic Models for Some Intelligence and Attainment Tests}. Copenhagen, Denmark: Danish Institute for Educational Research, 1960.
+\bibitem{lord1980applications} F. M. Lord, \emph{Applications of Item Response Theory to Practical Testing Problems}. Hillsdale, NJ, USA: Lawrence Erlbaum, 1980.
+\bibitem{pelanek2016elo} R. Pel\'anek, ``Applications of the Elo rating system in adaptive educational systems,'' \emph{Computers \& Education}, vol.~98, pp.~169--179, 2016.
+\bibitem{corbett1995knowledge} A. T. Corbett and J. R. Anderson, ``Knowledge tracing: Modeling the acquisition of procedural knowledge,'' \emph{User Modeling and User-Adapted Interaction}, vol.~4, no.~4, pp.~253--278, 1995.
+\bibitem{piech2015deep} C. Piech \emph{et~al.}, ``Deep knowledge tracing,'' in \emph{Advances in Neural Information Processing Systems 28}, 2015, pp.~505--513.
+\bibitem{vygotsky1978mind} L. S. Vygotsky, \emph{Mind in Society: The Development of Higher Psychological Processes}. Cambridge, MA, USA: Harvard Univ. Press, 1978.
+\bibitem{clement2015bandits} B. Clement, D. Roy, P.-Y. Oudeyer, and M. Lopes, ``Multi-armed bandits for intelligent tutoring systems,'' \emph{Journal of Educational Data Mining}, vol.~7, no.~2, pp.~20--48, 2015.
+\bibitem{doroudi2019reward} S. Doroudi, V. Aleven, and E. Brunskill, ``Where's the reward? A review of reinforcement learning for instructional sequencing,'' \emph{International Journal of Artificial Intelligence in Education}, vol.~29, no.~4, pp.~568--620, 2019.
+\bibitem{wilson2019eighty} R. C. Wilson, A. Shenhav, M. Straccia, and J. D. Cohen, ``The eighty five percent rule for optimal learning,'' \emph{Nature Communications}, vol.~10, Art.~no.~4646, 2019.
+\bibitem{neetcode} NeetCode, ``neetcode-gh/leetcode,'' GitHub repository. [Online]. Available: \url{https://github.com/neetcode-gh/leetcode}
+\bibitem{zerotrac} zerotrac, ``leetcode\_problem\_rating,'' GitHub repository. [Online]. Available: \url{https://github.com/zerotrac/leetcode_problem_rating}
+\bibitem{davidson1977extending} R. R. Davidson and R. J. Beaver, ``On extending the Bradley--Terry model to incorporate within-pair order effects,'' \emph{Biometrics}, vol.~33, no.~4, pp.~693--702, 1977.
+\bibitem{rao1967ties} P. V. Rao and L. L. Kupper, ``Ties in paired-comparison experiments: A generalization of the Bradley--Terry model,'' \emph{Journal of the American Statistical Association}, vol.~62, no.~317, pp.~194--204, 1967.
+\bibitem{ebbinghaus1913memory} H. Ebbinghaus, \emph{Memory: A Contribution to Experimental Psychology}, H. A. Ruger and C. E. Bussenius, Trans. New York, NY, USA: Teachers College, Columbia Univ., 1913.
+\bibitem{thompson1933likelihood} W. R. Thompson, ``On the likelihood that one unknown probability exceeds another in view of the evidence of two samples,'' \emph{Biometrika}, vol.~25, no.~3/4, pp.~285--294, 1933.
+\bibitem{sutton2018reinforcement} R. S. Sutton and A. G. Barto, \emph{Reinforcement Learning: An Introduction}, 2nd~ed. Cambridge, MA, USA: MIT Press, 2018.
+\end{thebibliography}
+
+\end{document}

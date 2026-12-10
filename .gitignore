@@ -1,0 +1,7 @@
+# Local database: holds your LeetCode cookie and OpenRouter key
+data/
+__pycache__/
+*.pyc
+# LaTeX build leftovers
+paper/*.aux
+paper/*.log

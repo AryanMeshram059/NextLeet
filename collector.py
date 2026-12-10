@@ -1,0 +1,163 @@
+"""Collector: fetches data from LeetCode (and interview lists) into the database."""
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import catalog
+import db
+import leetcode_api as api
+import skill_model
+
+
+def sync_problems(conn, force=False):
+    """Download every problem, difficulty ratings and interview lists. Runs once, or with --refresh."""
+    count = conn.execute("SELECT COUNT(*) FROM problems").fetchone()[0]
+    if count and not force:
+        catalog.ensure_mapping(conn)
+        return
+
+    print("Downloading problems, contest ratings and interview lists...")
+    with ThreadPoolExecutor(max_workers=4) as pool:   # side downloads run alongside the problem list
+        ratings_job = pool.submit(api.fetch_contest_ratings)
+        neetcode_job = pool.submit(api.fetch_neetcode_lists)
+        plan_jobs = {p: pool.submit(api.fetch_study_plan, p) for p in catalog.STUDY_PLANS}
+        problems = api.fetch_all_problems()
+        contest = _result(ratings_job, "contest ratings", {})
+        lists = _result(neetcode_job, "NeetCode list", [])
+        for name, job in plan_jobs.items():
+            lists += _result(job, f"study plan {name}", [])
+
+    for p in problems:
+        slug = p["titleSlug"]
+        if slug in contest:
+            rating, source = contest[slug], "contest"
+        else:
+            rating, source = skill_model.estimate_problem_rating(p["difficulty"], p["acRate"]), "estimated"
+        conn.execute("""
+            INSERT INTO problems (slug, frontend_id, title, difficulty, ac_rate, paid_only, likes, dislikes, rating, rating_source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (slug) DO UPDATE SET
+                title = excluded.title, difficulty = excluded.difficulty, ac_rate = excluded.ac_rate,
+                paid_only = excluded.paid_only, likes = excluded.likes, dislikes = excluded.dislikes,
+                rating = excluded.rating, rating_source = excluded.rating_source
+        """, (slug, p["questionFrontendId"], p["title"], p["difficulty"], p["acRate"], int(p["isPaidOnly"]),
+              p.get("likes") or 0, p.get("dislikes") or 0, rating, source))
+        conn.execute("DELETE FROM problem_tags WHERE problem_slug = ?", (slug,))
+        conn.executemany("INSERT INTO problem_tags (problem_slug, tag_slug, tag_name) VALUES (?, ?, ?)",
+                         [(slug, t["slug"], t["name"]) for t in p["topicTags"]])
+    if lists:
+        conn.execute("DELETE FROM problem_lists")
+        conn.executemany("INSERT OR IGNORE INTO problem_lists (problem_slug, list, grp) VALUES (?, ?, ?)", lists)
+    catalog.rebuild_mapping(conn)
+    print(f"Stored {len(problems)} problems, {len({r[0] for r in lists})} in interview lists.")
+
+
+def _result(job, what, default):
+    try:
+        return job.result()
+    except Exception as exc:   # the app still works without these, just less precisely
+        print(f"  could not fetch {what} ({exc})")
+        return default
+
+
+def _tries_from_window(submissions):
+    """Tries for each accepted submission, from your last ~20 submissions (public).
+    tries = wrong submissions to that problem since your previous accept of it, + 1.
+    Unknown (None) when the accept is too close to the start of the window to be sure."""
+    subs = sorted((int(s["timestamp"]), s["titleSlug"], s["statusDisplay"]) for s in submissions)
+    out, wrong = {}, {}
+    for i, (ts, slug, status) in enumerate(subs):
+        if status == "Accepted":
+            if slug not in out:
+                n = wrong.get(slug, 0)
+                out[slug] = None if (n == 0 and i < 3) else n + 1
+            wrong[slug] = 0
+        else:
+            wrong[slug] = wrong.get(slug, 0) + 1
+    return out
+
+
+def _exact_tries(cookie, slugs):
+    """With your cookie: exact tries from each problem's full submission history."""
+    def one(slug):
+        try:
+            history = api.fetch_question_submissions(cookie, slug)
+        except Exception:
+            return slug, None
+        tries = 0
+        for _, status in history:
+            tries += 1
+            if status == "Accepted":
+                return slug, tries
+        return slug, None
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        return dict(pool.map(one, slugs))
+
+
+def sync_user(conn, user):
+    """Fetch your profile, recent solves (with tries), and your full solved list if you gave a cookie."""
+    uid = user["id"]
+    profile = api.fetch_user_profile(user["leetcode_username"])
+    counts = {}
+    for level in ("fundamental", "intermediate", "advanced"):
+        for t in profile["tagProblemCounts"][level]:
+            counts[t["tagSlug"]] = t["problemsSolved"]
+    conn.execute("UPDATE users SET tag_counts = ? WHERE id = ?", (json.dumps(counts), uid))
+    db.set_setting(conn, uid, "profile", json.dumps(profile["profile"]))
+    user = db.get_user(conn)
+
+    cookie = _check_cookie(conn, user)
+    imported = _import_full_solved_list(conn, user, cookie) if cookie else None
+
+    recent = api.fetch_recent_accepted(user["leetcode_username"])
+    tries = _tries_from_window(api.fetch_recent_submissions(user["leetcode_username"]))
+    if cookie:
+        tries.update({k: v for k, v in _exact_tries(cookie, [s["titleSlug"] for s in recent]).items() if v})
+    new = 0
+    for sub in recent:
+        slug, t = sub["titleSlug"], tries.get(sub["titleSlug"])
+        cur = conn.execute("""
+            INSERT OR IGNORE INTO attempts (user_id, problem_slug, solved, tries, source, submission_id, attempted_at, applied)
+            VALUES (?, ?, 1, ?, 'leetcode', ?, ?, 1)""", (uid, slug, t, sub["id"], int(sub["timestamp"])))
+        if cur.rowcount:
+            new += 1
+        elif t:   # learned the tries for an attempt we already had
+            conn.execute("UPDATE attempts SET tries = ? WHERE submission_id = ? AND tries IS NULL", (t, sub["id"]))
+        # A full-list row (no date) is replaced by this dated one.
+        conn.execute("DELETE FROM attempts WHERE user_id = ? AND problem_slug = ? AND source = 'leetcode-full'", (uid, slug))
+
+    db.set_setting(conn, uid, "last_synced", str(int(time.time())))
+    skill_model.recompute(conn, user)
+    msg = f"Fetched {len(recent)} recent solves ({new} new)."
+    if imported is not None:
+        msg += f" Full solved list: {imported} problems."
+    print(msg)
+
+
+def _check_cookie(conn, user):
+    """Returns the cookie if it still works. LeetCode cookies expire (e.g. when you
+    log out); then the app flags it so the dashboard can ask for a new one."""
+    cookie = db.get_setting(conn, user["id"], "leetcode_session")
+    if not cookie:
+        return None
+    try:
+        ok = api.check_session_cookie(cookie)
+    except Exception:
+        return None   # network trouble: don't mark it expired
+    db.set_setting(conn, user["id"], "cookie_expired", None if ok else "1")
+    return cookie if ok else None
+
+
+def _import_full_solved_list(conn, user, cookie):
+    try:
+        slugs = api.fetch_full_solved_list(cookie)
+    except Exception as exc:
+        print(f"  could not fetch your full solved list ({exc})")
+        return None
+    for slug in slugs:
+        conn.execute("""
+            INSERT INTO attempts (user_id, problem_slug, solved, source, submission_id, attempted_at, applied)
+            SELECT ?, ?, 1, 'leetcode-full', ?, 0, 1
+            WHERE NOT EXISTS (SELECT 1 FROM attempts WHERE user_id = ? AND problem_slug = ? AND solved = 1)
+        """, (user["id"], slug, f"full:{user['id']}:{slug}", user["id"], slug))
+    return len(slugs)

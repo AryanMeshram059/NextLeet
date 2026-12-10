@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LeetCode Coach</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #1d2129; --muted: #6b7280; --border: #e5e7eb;
+    --accent: #2f6fed; --accent-soft: #e8f0fe; --good: #1a8f5a; --good-soft: #e3f5ec; --warn: #b7791f;
+    --warn-soft: #fbf0dc; --bad: #c53030; --easy: #1a8f5a; --medium: #b7791f; --hard: #c53030;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111318; --card: #1a1d24; --text: #e6e8ec; --muted: #9aa1ad; --border: #2a2f39;
+      --accent: #6b9bff; --accent-soft: #1f2a44; --good: #4ccb8f; --good-soft: #17302a; --warn: #e3b05c;
+      --warn-soft: #3a2f1a; --bad: #f07a7a; --easy: #4ccb8f; --medium: #e3b05c; --hard: #f07a7a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 14px; padding: 14px 28px; background: var(--card); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 5; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  .spacer { flex: 1; }
+  .pill { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
+  .pill.off { background: var(--border); color: var(--muted); }
+  main { max-width: 1200px; margin: 0 auto; padding: 24px 28px 60px; display: grid; gap: 20px; grid-template-columns: repeat(12, 1fr); }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; min-width: 0; }
+  .card h2 { font-size: 15px; margin: 0 0 12px; font-weight: 600; }
+  .card h3 { font-size: 14px; margin: 18px 0 8px; font-weight: 600; }
+  .span-12 { grid-column: span 12; } .span-7 { grid-column: span 7; } .span-5 { grid-column: span 5; }
+  .span-4 { grid-column: span 4; } .span-6 { grid-column: span 6; }
+  @media (max-width: 900px) { [class*="span-"] { grid-column: span 12; } }
+  .stat { font-size: 34px; font-weight: 700; line-height: 1.1; }
+  .muted { color: var(--muted); font-size: 13px; }
+  input, button { font: inherit; color: inherit; }
+  input[type=text], input[type=number], input[type=password] { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+  input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); cursor: pointer; white-space: nowrap; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.small { padding: 3px 10px; font-size: 12px; }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row > input[type=text], .row > input[type=password] { flex: 1; }
+  .msg { font-size: 13px; margin-top: 8px; min-height: 18px; }
+  .msg.err { color: var(--bad); } .msg.ok { color: var(--good); }
+  .hidden { display: none !important; }
+  /* topic picker */
+  .picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; margin-top: 12px; }
+  .cat { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+  .cat-head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+  .cat label { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; padding: 3px 0; cursor: pointer; }
+  .cat label input { margin-top: 3px; }
+  .cat label .n { color: var(--muted); font-size: 11px; margin-left: auto; white-space: nowrap; }
+  .sticky-actions { position: sticky; bottom: 0; background: var(--card); padding: 12px 0 0; margin-top: 12px; border-top: 1px solid var(--border); display: flex; gap: 12px; align-items: center; }
+  /* subtopic list */
+  .topics { max-height: 380px; overflow-y: auto; }
+  .topic { display: grid; grid-template-columns: 170px 1fr 48px; gap: 10px; align-items: center; padding: 4px 0; font-size: 13px; }
+  .topic .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar { height: 8px; background: var(--border); border-radius: 4px; overflow: hidden; }
+  .bar > div { height: 100%; background: var(--accent); border-radius: 4px; }
+  .bar > div.weak { background: var(--warn); }
+  .rating { text-align: right; font-variant-numeric: tabular-nums; }
+  .rust { color: var(--warn); font-size: 11px; }
+  /* picks */
+  .picks { display: grid; gap: 10px; }
+  .pick { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: grid; grid-template-columns: 28px 1fr auto; gap: 4px 12px; }
+  .pick.revision { border-style: dashed; }
+  .pick .num { font-weight: 700; color: var(--muted); }
+  .pick a { color: var(--text); font-weight: 600; text-decoration: none; }
+  .pick a:hover { color: var(--accent); }
+  .pick .line { grid-column: 2 / 4; font-size: 13px; color: var(--muted); }
+  .pick .focus b { color: var(--text); font-weight: 600; }
+  .pick .actions { grid-column: 2 / 4; display: flex; gap: 6px; margin-top: 4px; flex-wrap: wrap; align-items: center; }
+  .diff { font-size: 12px; font-weight: 600; }
+  .diff.Easy { color: var(--easy); } .diff.Medium { color: var(--medium); } .diff.Hard { color: var(--hard); }
+  .tag { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+  .tag.list { background: var(--good-soft); border-color: transparent; color: var(--good); }
+  .tag.kind { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+  .tag.new { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
+  .overview { background: var(--accent-soft); border-radius: 8px; padding: 10px 12px; font-size: 14px; margin-bottom: 12px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; align-items: center; }
+  .chip { font-size: 12px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border); }
+  .next-item { display: flex; justify-content: space-between; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .next-item:last-child { border-bottom: 0; }
+  .checks { display: flex; gap: 14px; font-size: 13px; margin: 8px 0; flex-wrap: wrap; align-items: center; }
+  .checks label { display: flex; gap: 5px; align-items: center; }
+  .checks input[type=number] { width: 70px; }
+  .recent { list-style: none; padding: 0; margin: 0; font-size: 13px; }
+  .recent li { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+  .recent li:last-child { border-bottom: 0; }
+  .chart-box { position: relative; height: 280px; }
+  .changes { font-size: 13px; margin-top: 6px; }
+  .up { color: var(--good); } .down { color: var(--bad); }
+  .note { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  p a, .muted a { color: var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>LeetCode Coach</h1>
+  <span id="who" class="muted"></span>
+  <span class="spacer"></span>
+  <span id="synced" class="muted"></span>
+  <span id="ai-pill" class="pill off">AI off</span>
+  <button id="settings-btn" class="hidden">Settings</button>
+  <button id="sync-btn" class="primary hidden">Sync with LeetCode</button>
+</header>
+
+<main>
+  <!-- Step 1: username -->
+  <section id="step-user" class="card span-12 hidden">
+    <h2>Welcome! Connect your LeetCode account</h2>
+    <p class="muted">Your problems download in the background (15-30 seconds) while you pick the topics you know.</p>
+    <div style="max-width:560px; display:grid; gap:10px">
+      <label class="muted">LeetCode username
+        <input id="username" type="text" placeholder="e.g. your_handle" autocomplete="off" style="margin-top:4px"></label>
+      <label class="muted">LeetCode cookie <b>(recommended)</b>
+        <input id="signup-cookie" type="password" placeholder="LEETCODE_SESSION value (optional)" autocomplete="off" style="margin-top:4px"></label>
+      <div class="note">With the cookie the app sees <b>every</b> problem you've solved and the exact number of tries on each,
+        so your ratings are much more accurate. Without it, LeetCode only shares your last ~20 solves.
+        To get it: open leetcode.com while logged in → DevTools (F12) → Application → Cookies → copy <code>LEETCODE_SESSION</code>.
+        It works like your login: it's stored only in this app's local database and sent only to leetcode.com.
+        If you paste the cookie you can leave the username empty.</div>
+      <div><button id="user-btn" class="primary">Next</button></div>
+    </div>
+    <div id="user-msg" class="msg"></div>
+  </section>
+
+  <!-- Step 2 / Settings: topic picker -->
+  <section id="step-topics" class="card span-12 hidden">
+    <h2 id="topics-title">Which topics have you learned?</h2>
+    <p class="muted">Tick every subtopic you've studied. You'll only get problems from these. Prerequisites are ticked automatically.
+      Arrays/strings and basic math are always included.</p>
+    <div id="picker" class="picker"></div>
+    <div class="sticky-actions">
+      <button id="topics-btn" class="primary">Start practising</button>
+      <button id="topics-cancel" class="hidden">Cancel</button>
+      <span id="topics-count" class="muted"></span>
+      <span id="topics-msg" class="msg" style="margin:0"></span>
+    </div>
+  </section>
+
+  <!-- Settings -->
+  <section id="settings" class="card span-12 hidden">
+    <h2>Settings</h2>
+    <button id="edit-topics-btn">Edit the topics I know</button>
+
+    <h3>AI coach (OpenRouter)</h3>
+    <p class="muted">Optional. Create a free key at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a> and paste it here.
+      It's checked with OpenRouter, then stored only in this app's local database.</p>
+    <div class="row" style="max-width:560px">
+      <input id="or-key" type="password" placeholder="sk-or-..." autocomplete="off">
+      <button id="or-save" class="primary">Save key</button>
+      <button id="or-remove">Remove</button>
+    </div>
+    <div id="or-msg" class="msg"></div>
+
+    <h3>Full solved list (LeetCode cookie)</h3>
+    <p class="muted">LeetCode only shows your last ~20 solves publicly, so the app can't see everything you've solved.
+      To fix that, paste your <code>LEETCODE_SESSION</code> cookie: on leetcode.com (logged in), open DevTools → Application → Cookies.
+      It works like your login, so it's stored only in this app's local database and sent only to leetcode.com. Remove it any time.</p>
+    <div class="row" style="max-width:560px">
+      <input id="lc-cookie" type="password" placeholder="LEETCODE_SESSION value" autocomplete="off">
+      <button id="lc-save" class="primary">Save &amp; import</button>
+      <button id="lc-remove">Remove</button>
+    </div>
+    <div id="lc-msg" class="msg"></div>
+    <div style="margin-top:16px"><button id="settings-close">Close settings</button></div>
+  </section>
+
+  <section id="banner" class="card span-12 hidden" style="border-color: var(--warn); display:flex; gap:12px; align-items:center">
+    <span style="flex:1">Your LeetCode cookie has expired (this happens when you log out of LeetCode, or after a while).
+      Paste a fresh one to keep your full solved list and exact tries up to date.</span>
+    <button id="banner-btn" class="primary">Update cookie</button>
+  </section>
+
+  <div id="app" class="hidden" style="display:contents">
+    <section class="card span-4">
+      <h2>Overall level</h2>
+      <div id="overall" class="stat">-</div>
+      <div id="overall-sub" class="muted"></div>
+      <div id="learned-chips" class="chips"></div>
+    </section>
+
+    <section class="card span-4">
+      <h2>Learned something new?</h2>
+      <div class="row">
+        <input id="learned-text" type="text" placeholder="e.g. dijkstra, or 'video on monotonic stacks'">
+        <button id="learned-btn">Add</button>
+      </div>
+      <div id="learned-msg" class="msg"></div>
+      <h3 style="margin-top:6px">Learn next</h3>
+      <div id="next-list"></div>
+    </section>
+
+    <section class="card span-4">
+      <h2>Log an attempt</h2>
+      <div class="row">
+        <input id="log-problem" type="text" placeholder="Problem number or title, e.g. 739">
+        <button id="log-btn">Log</button>
+      </div>
+      <div class="checks">
+        <label>Tries <input id="log-tries" type="number" min="1" placeholder="?"></label>
+        <label><input id="log-hint" type="checkbox"> Needed a hint</label>
+        <label><input id="log-failed" type="checkbox"> Gave up</label>
+      </div>
+      <div id="log-msg" class="msg"></div>
+    </section>
+
+    <section class="card span-7">
+      <h2>What to solve next</h2>
+      <div class="row">
+        <input id="rec-topic" type="text" placeholder="Ask in plain words, e.g. 3 medium DP problems for interviews">
+        <button id="rec-btn">Recommend</button>
+        <button id="coach-btn" class="primary">Ask AI coach</button>
+      </div>
+      <div id="understood" class="note hidden"></div>
+      <div id="rec-msg" class="msg"></div>
+      <div id="overview" class="overview hidden"></div>
+      <div id="picks" class="picks"></div>
+      <div class="note">Badges show interview lists (NeetCode 150, Blind 75, Top Interview 150…). Dashed cards are occasional revision picks.</div>
+    </section>
+
+    <section class="card span-5">
+      <h2>Subtopic strengths</h2>
+      <div class="note" style="margin:-6px 0 6px">Click a subtopic to see how its rating is calculated.</div>
+      <div class="chart-box"><canvas id="radar"></canvas></div>
+      <div id="topics" class="topics" style="margin-top:12px"></div>
+    </section>
+
+    <section class="card span-6">
+      <h2>Progress</h2>
+      <div class="chart-box" style="height:220px"><canvas id="progress"></canvas></div>
+      <div id="progress-empty" class="muted hidden">The progress line grows by one point per day you sync or log.</div>
+    </section>
+
+    <section class="card span-6">
+      <h2>Recent activity</h2>
+      <div class="note" style="margin:-6px 0 6px">Synced from LeetCode automatically, tries included. Tick <b>hint</b> on anything you needed help with.</div>
+      <div id="recent-msg" class="msg" style="margin-top:0"></div>
+      <ul id="recent" class="recent"></ul>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let radarChart, progressChart, topicData = [], syncJob = null, aiOn = false;
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
+  return data;
+}
+function say(id, text, kind = "") { const el = $(id); el.textContent = text; el.className = "msg " + kind; }
+async function busy(btn, label, fn) {
+  const old = btn.textContent; btn.disabled = true; btn.textContent = label;
+  try { return await fn(); } finally { btn.disabled = false; btn.textContent = old; }
+}
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v; else if (k === "text") node.textContent = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v); else node.setAttribute(k, v);
+  }
+  for (const c of children) if (c !== null && c !== undefined && c !== false) node.append(c);
+  return node;
+}
+function cssVar(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+function ago(ts) { const d = Math.floor((Date.now() / 1000 - ts) / 86400); return d <= 0 ? "today" : d === 1 ? "yesterday" : `${d} days ago`; }
+function show(...ids) {
+  ["step-user", "step-topics", "settings", "app"].forEach(i => $(i).classList.toggle("hidden", !ids.includes(i)));
+  if (!ids.includes("app")) $("banner").classList.add("hidden");
+}
+
+// ---------- boot ----------
+async function boot() {
+  const st = await api("/api/status");
+  aiOn = st.ai;
+  $("ai-pill").textContent = st.ai ? "AI coach on" : "AI off";
+  $("ai-pill").className = "pill" + (st.ai ? "" : " off");
+  $("coach-btn").disabled = !st.ai;
+  $("coach-btn").title = st.ai ? "" : "Add your OpenRouter key in Settings to use the AI coach";
+  if (!st.username) { show("step-user"); return; }
+  $("who").textContent = st.username;
+  ["settings-btn", "sync-btn"].forEach(i => $(i).classList.remove("hidden"));
+  if (!st.synced && !syncJob) syncJob = api("/api/sync", { method: "POST" });
+  if (!st.onboarded) { await openPicker(false); return; }
+  show("app");
+  $("banner").classList.toggle("hidden", !st.cookie_expired);
+  showSynced(st.last_synced);
+  if (syncJob) { say("rec-msg", "Finishing your first sync…"); await syncJob.catch(e => say("rec-msg", e.message, "err")); syncJob = null; }
+  await refreshAll();
+  // Keep data fresh without a button press: sync in the background if it's been 30+ minutes.
+  if (!st.last_synced || Date.now() / 1000 - st.last_synced > 1800) backgroundSync();
+}
+
+function showSynced(ts) {
+  if (!ts) { $("synced").textContent = ""; return; }
+  const mins = Math.floor((Date.now() / 1000 - ts) / 60);
+  $("synced").textContent = mins < 1 ? "Synced just now" : mins < 60 ? `Synced ${mins} min ago` : `Synced ${ago(ts)}`;
+}
+
+async function backgroundSync() {
+  $("synced").textContent = "Syncing…";
+  try {
+    await api("/api/sync", { method: "POST" });
+    const st = await api("/api/status");
+    showSynced(st.last_synced); $("banner").classList.toggle("hidden", !st.cookie_expired);
+    await refreshAll();
+  } catch (e) { $("synced").textContent = "Sync failed"; $("synced").title = e.message; }
+}
+
+async function refreshAll() { await Promise.all([refreshStats(), loadNext(), loadRecommend()]); }
+
+// ---------- topic picker ----------
+async function openPicker(editing) {
+  show("step-topics");
+  $("topics-title").textContent = editing ? "Edit the topics you know" : "Which topics have you learned?";
+  $("topics-btn").textContent = editing ? "Save topics" : "Start practising";
+  $("topics-cancel").classList.toggle("hidden", !editing);
+  say("topics-msg", "");
+  try { topicData = await api("/api/topics"); } catch (e) { say("topics-msg", e.message, "err"); return; }
+  renderPicker();
+  if (syncJob && !editing) {
+    // Pick while LeetCode data downloads; problem counts fill in when it's done.
+    say("topics-msg", "Downloading LeetCode problems in the background…");
+    syncJob.then(async () => {
+      const fresh = await api("/api/topics"), counts = {};
+      fresh.forEach(g => g.subtopics.forEach(s => counts[s.id] = s.problems));
+      allSubs().forEach(s => s.problems = counts[s.id] ?? s.problems);
+      renderPicker(); say("topics-msg", "Download finished.", "ok");
+    }).catch(e => say("topics-msg", e.message, "err"));
+  }
+}
+
+function allSubs() { return topicData.flatMap(g => g.subtopics); }
+function renderPicker() {
+  const box = $("picker"); box.replaceChildren();
+  topicData.forEach(g => {
+    const allBtn = el("button", { class: "small", text: "All", onclick: () => {
+      const on = !g.subtopics.every(s => s.known);
+      g.subtopics.forEach(s => setKnown(s.id, on)); renderPicker(); } });
+    const cat = el("div", { class: "cat" }, el("div", { class: "cat-head" }, el("span", { text: g.category }), allBtn));
+    g.subtopics.forEach(s => {
+      const cb = el("input", { type: "checkbox" }); cb.checked = s.known; cb.disabled = s.always;
+      cb.addEventListener("change", () => { setKnown(s.id, cb.checked); renderPicker(); });
+      cat.append(el("label", { title: s.problems ? `${s.problems} problems` : "" }, cb, el("span", { text: s.name }),
+        el("span", { class: "n", text: s.problems ? `${s.problems}` : "" })));
+    });
+    box.append(cat);
+  });
+  $("topics-count").textContent = `${allSubs().filter(s => s.known).length} selected`;
+}
+function setKnown(id, on) {
+  const subs = allSubs(), byId = Object.fromEntries(subs.map(s => [s.id, s]));
+  const s = byId[id]; if (!s || s.always) return;
+  s.known = on;
+  if (on) s.prereqs.forEach(p => byId[p] && !byId[p].known && setKnown(p, true));                       // need its prerequisites
+  else subs.filter(d => d.known && d.prereqs.includes(id)).forEach(d => setKnown(d.id, false));       // and what builds on it
+}
+
+$("topics-btn").onclick = () => busy($("topics-btn"), "Saving…", async () => {
+  const known = allSubs().filter(s => s.known && !s.always).map(s => s.id);
+  if (!known.length) { say("topics-msg", "Tick at least one topic you've learned.", "err"); return; }
+  try {
+    if (syncJob) { say("topics-msg", "Almost done downloading from LeetCode…"); await syncJob; syncJob = null; }
+    await api("/api/topics", { method: "POST", body: { known } });
+    show("app"); await refreshAll();
+  } catch (e) { say("topics-msg", e.message, "err"); }
+});
+$("topics-cancel").onclick = () => show("settings");
+
+// ---------- rendering ----------
+async function refreshStats() {
+  const s = await api("/api/stats");
+  $("overall").textContent = s.overall;
+  $("overall-sub").textContent = `${s.known_count} subtopics known · ${s.tracked_solved} solved problems tracked`;
+  renderTopics(s.subtopics, s.overall); renderRadar(s.subtopics); renderProgress(s.history); renderRecent(s.recent);
+  const chips = $("learned-chips"); chips.replaceChildren();
+  if (s.learned.length) {
+    chips.append(el("span", { class: "muted", text: "Recently learned:" }));
+    s.learned.forEach(l => chips.append(el("span", { class: "chip", text: l.name })));
+  }
+}
+
+function renderTopics(subs, overall) {
+  const box = $("topics"); box.replaceChildren();
+  if (!subs.length) { box.append(el("div", { class: "muted", text: "No ratings yet." })); return; }
+  const max = Math.max(...subs.map(t => t.rating), 1600), min = 1100;
+  const sign = v => (v >= 0 ? "+" : "−") + Math.abs(v);
+  subs.forEach(t => {
+    const b = t.breakdown || {};
+    const pct = Math.max(3, ((t.rating - min) / (max - min)) * 100);
+    const name = el("div", { class: "name", title: `${t.name} · ${t.category}`, text: t.name });
+    if (t.rust > 0) name.append(el("span", { class: "rust", text: ` rusty -${t.rust}` }));
+    // The rating's parts: volume first, since how much you've solved matters most.
+    const parts = [`1200 base`, `${sign(b.volume || 0)} for ${b.estimated ? "~" : ""}${b.solved ?? t.solved} solved`,
+      `${sign(b.difficulty || 0)} difficulty (avg ${b.avg_difficulty || "?"})`];
+    if (b.signals) parts.push(`${sign(b.quality || 0)} from ${b.signals} tracked attempt${b.signals === 1 ? "" : "s"} (tries/hints)`);
+    if (t.rust > 0) parts.push(`−${t.rust} rust`);
+    const detail = el("div", { class: "note hidden", style: "grid-column: 1 / 4; margin: 0 0 6px",
+      text: parts.join("  ·  ") + (b.estimated ? "  (~ = estimated from LeetCode's per-tag counts; add your cookie for exact numbers)" : "") });
+    const row = el("div", { class: "topic", style: "cursor:pointer", title: "Click to see how this rating is calculated" }, name,
+      el("div", { class: "bar" }, el("div", { class: t.rating < overall - 100 ? "weak" : "", style: `width:${pct}%` })),
+      el("div", { class: "rating", text: t.rating }), detail);
+    row.addEventListener("click", () => detail.classList.toggle("hidden"));
+    box.append(row);
+  });
+}
+
+function renderRadar(subs) {
+  const core = [...subs].sort((a, b) => b.solved - a.solved).slice(0, 8);
+  const short = n => n.replace(/\s*\(.*\)$/, "").slice(0, 22);
+  const data = { labels: core.map(t => short(t.name)),
+    datasets: [{ data: core.map(t => t.rating), fill: true, backgroundColor: cssVar("--accent") + "33", borderColor: cssVar("--accent"), pointRadius: 3 }] };
+  const options = { maintainAspectRatio: false, plugins: { legend: { display: false } },
+    scales: { r: { suggestedMin: 1100, grid: { color: cssVar("--border") }, angleLines: { color: cssVar("--border") },
+      pointLabels: { color: cssVar("--muted"), font: { size: 11 } }, ticks: { display: false } } } };
+  if (radarChart) radarChart.destroy();
+  if (window.Chart && core.length >= 3) radarChart = new Chart($("radar"), { type: "radar", data, options });
+}
+
+function renderProgress(history) {
+  $("progress-empty").classList.toggle("hidden", history.length > 1);
+  const data = { labels: history.map(h => h.day), datasets: [{ data: history.map(h => Math.round(h.overall)), borderColor: cssVar("--accent"), tension: .3, pointRadius: 3 }] };
+  const options = { maintainAspectRatio: false, plugins: { legend: { display: false } },
+    scales: { x: { ticks: { color: cssVar("--muted") }, grid: { display: false } }, y: { ticks: { color: cssVar("--muted") }, grid: { color: cssVar("--border") } } } };
+  if (progressChart) progressChart.destroy();
+  if (window.Chart) progressChart = new Chart($("progress"), { type: "line", data, options });
+}
+
+function renderRecent(items) {
+  const ul = $("recent"); ul.replaceChildren();
+  if (!items.length) { ul.append(el("li", { class: "muted", text: "Nothing yet." })); return; }
+  items.forEach(a => {
+    let status = a.solved ? "Solved" : "Gave up";
+    if (a.solved && a.tries) status += ` in ${a.tries} ${a.tries === 1 ? "try" : "tries"}`;
+    // LeetCode doesn't record hints, so each solve has a toggle: ticking it recomputes the ratings.
+    const cb = el("input", { type: "checkbox", title: "Tick if you used a hint or the editorial" });
+    cb.checked = !!a.used_hint;
+    cb.addEventListener("change", async () => {
+      cb.disabled = true;
+      try {
+        const r = await api(`/api/attempts/${a.id}/hint`, { method: "POST", body: { used: cb.checked } });
+        const moved = r.changes.map(c => `${c.topic} ${c.before}→${c.after}`).join(", ");
+        say("recent-msg", `${r.title}: ${cb.checked ? "marked as solved with a hint" : "hint removed"}.${moved ? " " + moved : ""}`, "ok");
+        await refreshStats();
+      } catch (e) { cb.checked = !cb.checked; say("recent-msg", e.message, "err"); }
+      finally { cb.disabled = false; }
+    });
+    ul.append(el("li", {},
+      el("a", { href: `https://leetcode.com/problems/${a.slug}/`, target: "_blank", rel: "noopener", text: a.title, style: "color:inherit" }),
+      el("span", { style: "display:flex; gap:10px; align-items:center; margin-left:auto" },
+        el("span", { class: a.solved ? "muted" : "down", text: `${status} · ${ago(a.attempted_at)}` }),
+        a.solved ? el("label", { class: "muted", style: "display:flex; gap:4px; align-items:center" }, cb, "hint") : null)));
+  });
+}
+
+async function loadNext() {
+  const box = $("next-list"); box.replaceChildren();
+  let items;
+  try { items = await api("/api/learn-next"); } catch (e) { box.append(el("div", { class: "muted", text: e.message })); return; }
+  if (!items.length) { box.append(el("div", { class: "muted", text: "You know every subtopic. Impressive!" })); return; }
+  items.forEach(n => {
+    const btn = el("button", { class: "small", text: "I learned this" });
+    btn.onclick = () => busy(btn, "…", async () => {
+      try { await api("/api/learned", { method: "POST", body: { ids: [n.id] } });
+            say("learned-msg", `Added ${n.name}. Its problems are boosted for 2 weeks.`, "ok"); await refreshAll(); }
+      catch (e) { say("learned-msg", e.message, "err"); }
+    });
+    box.append(el("div", { class: "next-item" },
+      el("div", {}, el("div", { text: n.name }), el("div", { class: "muted", text: `${n.category}${n.interview_problems ? ` · ${n.interview_problems} interview problems` : ""}` })),
+      btn));
+  });
+}
+
+function renderPicks(items, overview) {
+  $("overview").classList.toggle("hidden", !overview); $("overview").textContent = overview || "";
+  const box = $("picks"); box.replaceChildren();
+  if (!items.length) { box.append(el("div", { class: "muted", text: "No matching problems. Mark more topics as learned in Settings, or try another subtopic." })); return; }
+  items.forEach((p, i) => {
+    const kindTag = p.kind === "revision" ? el("span", { class: "tag kind", text: "Revision" })
+      : p.kind === "revisit" ? el("span", { class: "tag kind", text: "Revisit (solved before)" })
+      : p.kind === "learned" ? el("span", { class: "tag new", text: "Just learned" }) : null;
+    const tags = el("div", { class: "line chips", style: "margin-top:2px" }, kindTag,
+      ...p.badges.map(b => el("span", { class: "tag list", text: b })),
+      ...p.subtopics.slice(0, 3).map(s => el("span", { class: "tag", text: s })));
+    const card = el("div", { class: "pick" + (p.kind === "revision" || p.kind === "revisit" ? " revision" : "") },
+      el("div", { class: "num", text: i + 1 }),
+      el("a", { href: p.url, target: "_blank", rel: "noopener", text: `${p.id}. ${p.title}` }),
+      el("div", { class: `diff ${p.difficulty}`, text: `${p.difficulty} · ${p.rating}` }),
+      el("div", { class: "line", text: p.why || p.reason }), tags);
+    if (p.focus) { const f = el("div", { class: "line focus" }); f.append(el("b", { text: "Focus: " }), p.focus); card.append(f); }
+    const act = el("div", { class: "actions" });
+    if (p.kind !== "revisit") act.append(markBtn(p, "solved", "Already solved"));
+    act.append(markBtn(p, "hide", "Not interested"));
+    card.append(act);
+    box.append(card);
+  });
+}
+function markBtn(p, action, label) {
+  const b = el("button", { class: "small", text: label });
+  b.onclick = () => busy(b, "…", async () => {
+    try { await api("/api/mark", { method: "POST", body: { problem: p.slug, action } });
+          say("rec-msg", `${p.title}: ${action === "solved" ? "marked solved, it won't be suggested again" : "hidden"}.`, "ok");
+          await loadRecommend(true); }
+    catch (e) { say("rec-msg", e.message, "err"); }
+  });
+  return b;
+}
+
+// ---------- actions ----------
+function showUnderstood(r) {
+  const box = $("understood"), u = r.understood || {};
+  const parts = [...(u.difficulties || []), ...(u.subtopics || [])];
+  if (u.interview_only) parts.push("interview lists only");
+  const q = $("rec-topic").value.trim();
+  box.classList.toggle("hidden", !q);
+  if (!q) return;
+  let text = `Understood${r.via === "ai" ? " (by AI)" : ""}: ${parts.length ? parts.join(" · ") : "no specific filters"} · ${u.count} problems.`;
+  if (u.not_learned && u.not_learned.length) text += ` You haven't marked ${u.not_learned.join(", ")} as learned; showing them anyway.`;
+  if (r.note) text += ` (${r.note})`;
+  box.textContent = text;
+}
+
+async function loadRecommend(keepMsg) {
+  const q = $("rec-topic").value.trim();
+  try {
+    const r = await api(`/api/ask?n=8&q=${encodeURIComponent(q)}`);
+    showUnderstood(r); renderPicks(r.picks, ""); if (!keepMsg) say("rec-msg", "");
+  } catch (e) { say("rec-msg", e.message, "err"); }
+}
+
+$("sync-btn").onclick = () => busy($("sync-btn"), "Syncing…", backgroundSync);
+$("banner-btn").onclick = () => { $("settings-btn").click(); $("lc-cookie").focus(); };
+
+$("user-btn").onclick = () => busy($("user-btn"), "Checking…", async () => {
+  const username = $("username").value.trim(), cookie = $("signup-cookie").value.trim();
+  if (!username && !cookie) { say("user-msg", "Enter your LeetCode username, or paste your cookie.", "err"); return; }
+  try {
+    await api("/api/init", { method: "POST", body: { username, cookie } });
+    $("signup-cookie").value = "";
+    syncJob = api("/api/sync", { method: "POST" });   // runs while you pick topics
+    await boot();
+  } catch (e) { say("user-msg", e.message, "err"); }
+});
+["username", "signup-cookie"].forEach(i => $(i).addEventListener("input", () => say("user-msg", "")));
+$("username").addEventListener("keydown", e => { if (e.key === "Enter") $("user-btn").click(); });
+
+$("rec-btn").onclick = () => busy($("rec-btn"), "Loading…", () => loadRecommend());
+$("rec-topic").addEventListener("keydown", e => { if (e.key === "Enter") $("rec-btn").click(); });
+
+$("coach-btn").onclick = () => busy($("coach-btn"), "Thinking…", async () => {
+  const topic = $("rec-topic").value.trim();
+  say("rec-msg", "The AI coach is ordering and explaining your picks…");
+  try {
+    const r = await api(`/api/coach?n=6&q=${encodeURIComponent(topic)}`);
+    showUnderstood(r); renderPicks(r.items, r.overview);
+    say("rec-msg", r.ai ? "" : (r.note || "AI coach unavailable") + " Showing plain recommendations.", r.ai ? "" : "err");
+  } catch (e) { say("rec-msg", e.message, "err"); }
+});
+
+$("learned-btn").onclick = () => busy($("learned-btn"), "Adding…", async () => {
+  const text = $("learned-text").value.trim();
+  if (!text) { say("learned-msg", "Type what you learned first.", "err"); return; }
+  try {
+    const r = await api("/api/learned", { method: "POST", body: { text } });
+    let msg = `Added ${r.subtopics.join(", ")}` + (r.via === "ai" ? " (matched by AI)" : "") + ".";
+    if (r.added_prereqs.length) msg += ` Also added prerequisites: ${r.added_prereqs.join(", ")}.`;
+    say("learned-msg", msg, "ok"); $("learned-text").value = ""; await refreshAll();
+  } catch (e) { say("learned-msg", e.message, "err"); }
+});
+$("learned-text").addEventListener("input", () => say("learned-msg", ""));
+$("learned-text").addEventListener("keydown", e => { if (e.key === "Enter") $("learned-btn").click(); });
+
+$("log-btn").onclick = () => busy($("log-btn"), "Logging…", async () => {
+  const problem = $("log-problem").value.trim();
+  if (!problem) { say("log-msg", "Enter a problem number or title first.", "err"); return; }
+  const triesRaw = $("log-tries").value.trim(), tries = triesRaw ? parseInt(triesRaw, 10) : null;
+  if (triesRaw && (!Number.isInteger(tries) || tries < 1)) { say("log-msg", "Tries must be a whole number of 1 or more.", "err"); return; }
+  try {
+    const r = await api("/api/log", { method: "POST", body: { problem, tries, hint: $("log-hint").checked, failed: $("log-failed").checked } });
+    const msg = $("log-msg"); msg.className = "msg ok"; msg.replaceChildren(`Logged ${r.title}.`);
+    const ch = el("div", { class: "changes" });
+    r.changes.forEach(c => { const d = c.after - c.before;
+      ch.append(el("div", {}, `${c.topic}: ${c.before} → ${c.after} `, el("span", { class: d >= 0 ? "up" : "down", text: `(${d >= 0 ? "+" : ""}${d})` }))); });
+    msg.append(ch);
+    ["log-problem", "log-tries"].forEach(i => $(i).value = ""); $("log-hint").checked = $("log-failed").checked = false;
+    await refreshAll();
+  } catch (e) { say("log-msg", e.message, "err"); }
+});
+["log-problem", "log-tries"].forEach(id => $(id).addEventListener("input", () => say("log-msg", "")));
+
+// ---------- settings ----------
+$("settings-btn").onclick = () => { show("settings"); say("or-msg", ""); say("lc-msg", ""); };
+$("settings-close").onclick = async () => { show("app"); await boot(); };
+$("edit-topics-btn").onclick = () => openPicker(true);
+
+function secretSetting(inputId, saveId, removeId, msgId, path, label) {
+  const save = async (value) => {
+    const r = await api(path, { method: "POST", body: { value } });
+    $(inputId).value = ""; say(msgId, r.message, "ok");
+    const st = await api("/api/status"); aiOn = st.ai;
+    $("ai-pill").textContent = st.ai ? "AI coach on" : "AI off"; $("ai-pill").className = "pill" + (st.ai ? "" : " off");
+    $("coach-btn").disabled = !st.ai;
+  };
+  $(saveId).onclick = () => busy($(saveId), "Checking…", async () => {
+    const v = $(inputId).value.trim();
+    if (!v) { say(msgId, `Paste your ${label} first.`, "err"); return; }
+    try { await save(v); } catch (e) { say(msgId, e.message, "err"); }
+  });
+  $(removeId).onclick = () => busy($(removeId), "Removing…", async () => {
+    try { await save(""); } catch (e) { say(msgId, e.message, "err"); }
+  });
+  $(inputId).addEventListener("input", () => say(msgId, ""));
+}
+secretSetting("or-key", "or-save", "or-remove", "or-msg", "/api/settings/openrouter", "OpenRouter key");
+secretSetting("lc-cookie", "lc-save", "lc-remove", "lc-msg", "/api/settings/leetcode", "LeetCode cookie");
+
+boot().catch(e => document.body.prepend(el("div", { class: "msg err", text: "Couldn't load: " + e.message, style: "padding:12px 28px" })));
+</script>
+</body>
+</html>
