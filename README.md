@@ -1,14 +1,43 @@
-# LeetCode Coach
+# NextLeet
 
-A personal DSA coach. You tell it which subtopics you've learned; it rates you
-in each one (like chess ratings) and recommends LeetCode problems that are a
-little harder than your level, only from subtopics you know, with classic
-interview problems ranked higher. An optional AI coach (free models on
-OpenRouter) explains the picks.
+A personal DSA coach for LeetCode. You tell it which subtopics you've learned;
+it rates you in each one and recommends problems that are a little harder than
+your level, only from subtopics you know, with classic interview problems
+ranked higher. An optional AI coach (free models on OpenRouter) understands
+plain-language requests and explains the picks.
+
+## Project status
+
+**Working now (on `main`):**
+- 78-subtopic taxonomy with prerequisites; problems are recommended only when
+  you know every subtopic they require.
+- Count-first skill model: solved volume + difficulty ladder (harder problems
+  need more solves) + attempt quality, with a climb factor that makes high
+  ratings harder to earn. Every rating explains itself on the dashboard.
+- Interview weighting from NeetCode 150, Blind 75, Top Interview 150,
+  LeetCode 75, Top 100 Liked, study plans and likes.
+- Sign-up with username + cookie; full solved list, attempted-but-unsolved
+  problems (as give-ups) and exact tries per problem, verified on a real
+  account (331 solved, 33 unsolved). Auto-sync every 30 minutes.
+- Revision picks, retries for old give-ups, hint ticks, "already solved" /
+  "not interested", learn-next queue, plain-language requests (with or
+  without AI), web dashboard and command line.
+- IEEE-format paper describing the maths: [`paper/`](paper/).
+
+**Explored and set aside:** a Bayesian Glicko model (rating ± deviation) on
+branch `feature/glicko-ratings`. It compressed ratings toward your typical
+difficulty and left most subtopics "provisional" without dated history, so the
+count-first model was kept; the paper explains the comparison.
+
+**Possible next steps:** fit the ladder/climb constants from logged attempts,
+calibration plots of predicted vs. actual solves, multi-user support, and (once
+enough data exists) bandit-style exploration.
 
 ## Setup
 
 ```powershell
+git clone https://github.com/AryanMeshram059/nextleet.git
+cd nextleet
 pip install -r requirements.txt
 python main.py serve
 ```
@@ -76,7 +105,9 @@ Problem difficulty: contest rating where one exists, otherwise
      LeetCode 75, Top 100 Liked, the DP / binary search / graph study plans,
      plus likes on LeetCode.
    - Just learned: subtopics you marked learned in the last 2 weeks get a boost.
-4. **Learn next** suggests subtopics whose prerequisites you already know, in
+4. **Give-ups**: problems you gave up on are skipped for 14 days, then come
+   back labelled "Retry".
+5. **Learn next** suggests subtopics whose prerequisites you already know, in
    roadmap order, with how many interview problems each unlocks.
 
 ## Subtopics: `taxonomy.json`
@@ -118,8 +149,9 @@ python main.py set-key / set-cookie        # hidden input
 | `taxonomy.json` | Subtopics, prerequisites, problem-matching rules, tag gates |
 | `catalog.py` | Loads the taxonomy; maps problems to subtopics; interview importance |
 | `leetcode_api.py` | LeetCode GraphQL, NeetCode list, study plans |
-| `collector.py` | Sync: problems, lists, your counts, recent and full solves |
-| `skill_model.py` | Elo-style rating per subtopic, with decay |
+| `collector.py` | Sync: problems, lists, your counts, solves, give-ups, submission histories |
+| `skill_model.py` | Count-first rating per subtopic: volume, ladder, quality, climb, rust |
+| `paper/` | IEEE-format paper on the rating and recommendation maths |
 | `recommender.py` | The rules above, plus the learn-next queue |
 | `ai_coach.py` | OpenRouter: topic matching from free text, pick explanations |
 | `service.py` | Shared actions for the CLI and the web server |
@@ -127,9 +159,10 @@ python main.py set-key / set-cookie        # hidden input
 
 ## Known limits
 
-- The cookie features (full solved list, exact tries) use LeetCode's login-only
-  queries and are untested against a real cookie; everything else was tested
-  end to end. Without the cookie, tries come from your last ~20 submissions.
+- Without the cookie, solved counts per subtopic are estimates and tries come
+  only from your last ~20 submissions. With it, submission histories for a
+  large solved list arrive over a few syncs (150 per sync).
+- LeetCode cookies expire; the dashboard asks for a new one when that happens.
 - Plain-language requests use the AI coach when a key is set; without one,
   simple matching understands difficulty words, a number, "interview" and topic names.
 - New contest problems sometimes have no tags yet, so they match no subtopic

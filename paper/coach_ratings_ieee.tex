@@ -31,7 +31,7 @@ aryan.meshram@iitgn.ac.in}}
 \maketitle
 
 \begin{abstract}
-Students preparing for technical interviews typically learn data-structures-and-algorithms (DSA) topics from video lectures and then practise on online judges such as LeetCode, but have no principled way to decide which problems to attempt next. We present the design of a personal practice coach that (i) maps roughly 4{,}100 LeetCode problems onto a hand-curated taxonomy of 78 subtopics with explicit prerequisites, (ii) estimates a learner's skill in each subtopic from public and private judge data, and (iii) recommends problems that are restricted to subtopics the learner has studied, matched to the learner's level, and weighted toward problems that recur in interview preparation lists. We formalise the current estimator as a decomposable score built from solved volume, solved difficulty, attempt quality and inactivity, and the recommender as a product of weakness, difficulty-fit, importance and recency terms. We then re-examine the design through the lens of paired-comparison rating theory as surveyed by Glickman, treating each attempt as a ``game'' between a learner and a problem whose difficulty acts as a fixed anchor. This perspective exposes three weaknesses of the current estimator (no uncertainty, a systematically optimistic expected score, and ad hoc handling of hints and partial success) and motivates a Bayesian Bradley--Terry/Glicko model with per-subtopic rating deviations, hint effects modelled as an additive advantage, and uncertainty-aware recommendation via Thompson sampling. Finally, we discuss when reinforcement learning is, and is not, appropriate for this problem, and argue that a contextual bandit is the right first step.
+Students preparing for technical interviews typically learn data-structures-and-algorithms (DSA) topics from video lectures and then practise on online judges such as LeetCode, but have no principled way to decide which problems to attempt next. We present the design of a personal practice coach that (i) maps roughly 4{,}100 LeetCode problems onto a hand-curated taxonomy of 78 subtopics with explicit prerequisites, (ii) estimates a learner's skill in each subtopic from public and private judge data, and (iii) recommends problems that are restricted to subtopics the learner has studied, matched to the learner's level, and weighted toward problems that recur in interview preparation lists. The skill estimator is a decomposable, count-first score: solved volume, a difficulty ladder in which harder problems need more solves to earn credit (5 Easy, 10 Medium or 20 Hard for a full band), attempt quality from tries, hints and give-ups, and inactivity, followed by a ``climb'' compression that makes high ratings harder to earn, in the spirit of rating-dependent K-factors in chess. The recommender is a product of weakness, difficulty-fit, importance and recency terms. We re-examine the design through paired-comparison rating theory as surveyed by Glickman, treating each attempt as a ``game'' between a learner and a problem whose difficulty acts as a fixed anchor. We implemented the resulting Bayesian Bradley--Terry/Glicko alternative, with per-subtopic rating deviations and hints as an additive advantage, and compared it with the count-first model on real profiles: it compressed subtopic ratings toward the learner's typical difficulty and left most subtopics provisional when histories were undated, and the learner judged the count-first model more faithful. We therefore kept the count-first model and adopted the Glicko-inspired ideas that helped. Finally, we discuss when reinforcement learning is appropriate and why it is deferred.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -46,10 +46,10 @@ Online judges host thousands of algorithmic problems, and interview candidates c
 This paper documents the mathematics of a practice coach built to answer those questions without requiring machine-learning infrastructure or large datasets. The coach serves a single learner, uses only data the judge exposes, and keeps every number explainable to the user. Its contributions are:
 \begin{enumerate}
 \item A \emph{prerequisite-gated} problem space: a taxonomy of 78 subtopics in 21 categories, a rule language that maps problems to subtopics, and a gating map from every judge tag to the subtopic it presupposes (Section~\ref{sec:taxonomy}).
-\item A \emph{decomposable skill estimator} that weights solved volume above recency, as requested by learners, and whose components are shown in the interface (Section~\ref{sec:skill}).
-\item A \emph{multiplicative recommender} combining weakness, a Gaussian difficulty-fit term, interview importance and a just-learned boost, plus a rate-limited revision policy (Section~\ref{sec:rec}).
-\item A critical re-reading of the estimator through classical chess-rating theory~\cite{glickman1995guide,elo1978rating} and a proposed Bayesian successor (Sections~\ref{sec:chess}--\ref{sec:v3}).
-\item A discussion of reinforcement learning (RL) for this setting, concluding that bandit methods are appropriate now and full RL later (Section~\ref{sec:rl}).
+\item A \emph{decomposable skill estimator} that weights solved volume above recency, requires more practice to earn credit on harder problems, and makes high ratings harder to climb; every component is shown in the interface (Section~\ref{sec:skill}).
+\item A \emph{multiplicative recommender} combining weakness, a Gaussian difficulty-fit term, interview importance and a just-learned boost, plus rate-limited revision and retry policies (Section~\ref{sec:rec}).
+\item A critical re-reading of the estimator through classical chess-rating theory~\cite{glickman1995guide,elo1978rating}, and an implemented and evaluated Bayesian (Glicko) alternative, with the reasons it was not adopted (Sections~\ref{sec:chess}--\ref{sec:v3}).
+\item A discussion of reinforcement learning (RL) for this setting, concluding that bandit methods are the natural first step and that RL is deferred for now (Section~\ref{sec:rl}).
 \end{enumerate}
 We are explicit about what is and is not ``machine learning'' here: the current system is a hand-parameterised statistical model; Section~\ref{sec:eval} describes how its constants can be fitted by maximum likelihood once attempt logs accumulate.
 
@@ -85,7 +85,7 @@ Choosing the next exercise is a sequential decision problem. Multi-armed bandits
 \section{System Overview and Data}
 \label{sec:overview}
 %======================================================================
-Fig.~\ref{fig:pipeline} shows the pipeline. A collector downloads, through the judge's GraphQL interface, every problem with its title, difficulty label, acceptance rate, likes, dislikes and topic tags; the learner's per-tag solved counts, Easy/Medium/Hard totals and contest rating; and the learner's last 20 submissions (with verdicts) and last 20 accepted solutions. If the learner supplies a session cookie, the collector additionally obtains the complete solved list and the full submission history of each recently solved problem. Interview lists are taken from NeetCode's public data~\cite{neetcode} and from the judge's own study plans; contest-derived problem difficulties come from a community dataset~\cite{zerotrac}.
+Fig.~\ref{fig:pipeline} shows the pipeline. A collector downloads, through the judge's GraphQL interface, every problem with its title, difficulty label, acceptance rate, likes, dislikes and topic tags; the learner's per-tag solved counts, Easy/Medium/Hard totals and contest rating; and the learner's last 20 submissions (with verdicts) and last 20 accepted solutions. If the learner supplies a session cookie, the collector additionally obtains the complete solved list, the list of problems attempted but never solved (each treated as a give-up), and the full submission history of each such problem, which gives the exact number of tries and the date of the first accepted solution. Histories are read once and cached, up to 150 per synchronisation. Without a cookie, give-ups and tries are inferred from the last 20 submissions; a later solve replaces an earlier give-up. Interview lists are taken from NeetCode's public data~\cite{neetcode} and from the judge's own study plans; contest-derived problem difficulties come from a community dataset~\cite{zerotrac}.
 
 \begin{figure}[t]
 \centering
@@ -116,10 +116,10 @@ Fig.~\ref{fig:pipeline} shows the pipeline. A collector downloads, through the j
 \subsection{Difficulty}
 Each problem $p$ receives a difficulty $b_p$ on the chess-like scale. When a contest-derived rating $r^{\text{c}}_p$ exists (about 2{,}650 of 4{,}138 problems), $b_p=r^{\text{c}}_p$. Otherwise
 \begin{equation}
-b_p = \beta(d_p) + 8\,(50 - a_p),
+b_p = \beta(d_p) + 8\,(70 - a_p),
 \label{eq:difficulty}
 \end{equation}
-where $d_p\in\{\text{Easy},\text{Medium},\text{Hard}\}$, $\beta=(1250,1650,2100)$ and $a_p$ is the acceptance rate in percent; lower acceptance implies a harder problem. Problem ratings play the role that Glickman suggests for fixed-strength chess programs: \emph{anchors} whose strength does not drift~\cite{glickman1995guide}. Because learner ratings are always measured against anchors, the scale cannot inflate or deflate as the learner improves.
+where $d_p\in\{\text{Easy},\text{Medium},\text{Hard}\}$, $\beta=(1250,1650,2100)$ and $a_p$ is the acceptance rate in percent; lower acceptance implies a harder problem. The pivot of 70\% reflects that acceptance rates of 55--60\% are already low on the judge (the mean Medium is accepted 55.9\% of the time). On the 2{,}656 problems with both a contest rating and an acceptance rate, raising the pivot from 50\% to 70\% reduced the mean error of~\eqref{eq:difficulty} from $-114$ to $+46$ points and its root-mean-square error from 245 to 221 points. Problem ratings play the role that Glickman suggests for fixed-strength chess programs: \emph{anchors} whose strength does not drift~\cite{glickman1995guide}. Because learner ratings are always measured against anchors, the scale cannot inflate or deflate as the learner improves.
 
 \subsection{Interview importance}
 Let $L(p)$ be the set of curated lists containing $p$ with weights $w_\ell$ (Table~\ref{tab:lists}), and let $\lambda_p,\delta_p$ be likes and dislikes. Popularity is
@@ -174,15 +174,15 @@ Closure matters: when a learner marks Dijkstra's algorithm as learned, its chain
 The frontier $U=\{s\notin\overline{K}:\text{pre}(s)\subseteq\overline{K}\}$ is offered in roadmap order, each with the number of curated-list problems it would unlock.
 
 %======================================================================
-\section{Current Skill Model}
+\section{Skill Model}
 \label{sec:skill}
 %======================================================================
 For each known subtopic $s$ the estimator computes
 \begin{equation}
-R_s = B + V_s + D_s + Q_s, \qquad \tilde R_s = R_s - \rho_s,
+R_s = \mathcal{C}\big(B + V_s + D_s + Q_s\big), \qquad \tilde R_s = R_s - \rho_s,
 \label{eq:rating}
 \end{equation}
-with base $B=1200$; components are defined below and summarised in Table~\ref{tab:components}. Ratings are recomputed from all stored data after every change, not updated incrementally, which makes every change (e.g., marking a hint) exactly reversible.
+with base $B=1200$ and the climb function $\mathcal{C}$ of~\eqref{eq:climb}; components are defined below and summarised in Table~\ref{tab:components}. Ratings are recomputed from all stored data after every change, not updated incrementally, which makes every change (e.g., marking a hint) exactly reversible.
 
 \subsection{Solved volume}
 Let $\mathcal{P}_s$ be the tracked solved problems in $s$. With a full solved list, $n_s=|\mathcal{P}_s|$. Otherwise the per-tag counts $c_t$ are distributed with \emph{tag shares}
@@ -195,24 +195,29 @@ V_s = V_{\max}\big(1-e^{-n_s/\tau_V}\big), \quad V_{\max}=350,\ \tau_V=20.
 \label{eq:volume}
 \end{equation}
 
-\subsection{Solved difficulty with shrinkage}
-Let $\mu_0$ be a profile prior from the learner's Easy/Medium/Hard totals $(e,m,h)$,
+\subsection{Difficulty ladder}
+Harder problems should require more practice before they raise a rating. Let $(e_s,m_s,h_s)$ be the numbers of Easy, Medium and Hard problems solved in $s$. Credit for each band saturates at $N_E=5$, $N_M=10$ and $N_H=20$ solves, and a harder solve also counts toward every easier band:
 \begin{equation}
-\mu_0 = \frac{1250e + 1650m + 2100h}{e+m+h},
+\begin{aligned}
+c_E &= \min\!\big(1, \tfrac{e_s+m_s+h_s}{N_E}\big), \quad
+c_M = \min\!\big(1, \tfrac{m_s+h_s}{N_M}\big),\\
+c_H &= \min\!\big(1, \tfrac{h_s}{N_H}\big).
+\end{aligned}
+\label{eq:credit}
 \end{equation}
-averaged with the contest rating when at least three contests were played. With $\bar b_k$ the mean of the $k\le10$ hardest tracked solves in $s$, the shrunken difficulty is
+The demonstrated level climbs a ladder from 1100 through 1250 (Easy) and 1650 (Medium) to 2100 (Hard),
 \begin{equation}
-\hat b_s = \frac{k\,\bar b_k + \kappa\,\mu_0}{k+\kappa}, \quad \kappa=5,
-\label{eq:shrink}
+L_s = 1100 + 150\,c_E + 400\,c_M + 450\,c_H,
 \end{equation}
-which is precisely Glickman's provisional-rating argument~\cite{glickman1995guide}: few observations are pulled toward the prior. Then
+and contributes
 \begin{equation}
-D_s = \Clip\!\big(0.8(\hat b_s-1500),\,-200,\,350\big)\big(1-e^{-n_s/10}\big),
+D_s = \Clip\!\big(0.75\,(L_s-1500),\,-300,\,450\big).
+\label{eq:ladder}
 \end{equation}
-so difficulty only counts once the learner has volume in the subtopic.
+A single lucky Hard solve therefore barely moves $D_s$ ($L_s\approx1192$), ten Hard solves earn more than ten Medium solves ($L_s=1875$ versus $1650$), and full Hard credit requires twenty. The band counts are exact when the full solved list is available; otherwise $n_s$ is split in proportion to the learner's overall Easy/Medium/Hard totals, never below the tracked counts. Requiring more evidence for harder bands follows the spirit of Glickman's provisional ratings~\cite{glickman1995guide}: little evidence should not move an estimate far.
 
 \subsection{Attempt quality}
-Attempts carrying a signal (known tries, a hint flag, or a give-up) receive a score $y_i$ (Table~\ref{tab:outcomes}). With $R^0_s=B+V_s+D_s$ and the Elo expectation $E_i = (1+10^{(b_{p_i}-R^0_s)/400})^{-1}$,
+Attempts carrying a signal (known tries, a hint flag, or a give-up) receive a score $y_i$ (Table~\ref{tab:outcomes}); one or two tries count as clean, since a second submission is usually a small slip. With $R^0_s=\mathcal{C}(B+V_s+D_s)$ and the Elo expectation $E_i = (1+10^{(b_{p_i}-R^0_s)/400})^{-1}$,
 \begin{equation}
 Q_s = \Clip\!\Big(300\cdot\tfrac{1}{m}\textstyle\sum_{i=1}^{m}(y_i - E_i),\,-150,\,150\Big)\frac{m}{m+4},
 \label{eq:quality}
@@ -227,15 +232,28 @@ where $m$ is the number of signal-bearing attempts; the factor $m/(m+4)$ is agai
 \toprule
 Outcome & $y_i$ \\
 \midrule
-Accepted on first try & 1.00 \\
+Accepted in 1--2 tries (clean) & 1.00 \\
 Accepted, tries unknown & 0.90 \\
-Accepted in 2--3 tries & 0.80 \\
-Accepted in 4+ tries & 0.65 \\
+Accepted in 3--4 tries & 0.80 \\
+Accepted in 5+ tries & 0.65 \\
 Accepted with a hint & 0.55 \\
-Gave up & 0.00 \\
+Gave up, or attempted and never solved & 0.00 \\
 \bottomrule
 \end{tabular}
 \end{table}
+
+\subsection{Climb}
+Higher ratings should be harder to earn. Before inactivity is applied, the raw score $x=B+V_s+D_s+Q_s$ is compressed above two thresholds,
+\begin{equation}
+\mathcal{C}(x) =
+\begin{cases}
+x, & x \le 1800,\\
+1800 + 0.75\,(x-1800), & 1800 < x \le 2100,\\
+2025 + 0.5\,(x-2100), & x > 2100,
+\end{cases}
+\label{eq:climb}
+\end{equation}
+so points above 1800 count three quarters and points above 2100 count half. The ratios $1:0.75:0.5$ mirror the USCF practice, discussed by Glickman, of lowering the K-factor from 32 to 24 above 2100 and to 16 above 2400~\cite{glickman1995guide}.
 
 \subsection{Inactivity}
 With $\Delta_s$ days since the last dated attempt in $s$,
@@ -253,29 +271,35 @@ The overall level is the volume-weighted mean $\bar R = \sum_s \tilde R_s(1+n_s)
 Term & Meaning & Range \\
 \midrule
 $V_s$ & how many solved & $[0, 350]$ \\
-$D_s$ & how hard they were & $[-200, 350]$ \\
+$D_s$ & difficulty ladder & $[-300, 450]$ \\
 $Q_s$ & tries / hints / give-ups & $[-150, 150]$ \\
+$\mathcal{C}$ & climb above 1800 / 2100 & $\times0.75$ / $\times0.5$ \\
 $\rho_s$ & inactivity & $[0, 80]$ \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 \subsection{Worked example}
-For a strong public profile ($\mu_0\approx1941$), a subtopic with $n_s\approx152$ solves has $V_s=350$, $D_s=331$ and $\tilde R_s\approx1878$; a subtopic with $n_s\approx2$ has $V_s=33$, $D_s=63$ and $R_s\approx1297$. Volume and difficulty dominate, and inactivity changes ratings by at most 80 points, which reflects the stated preference of learners that counts outweigh recency. Fig.~\ref{fig:volume} plots~\eqref{eq:volume}.
+For a strong public profile, a subtopic with $n_s\approx152$ estimated solves (27 Easy, 91 Medium, 33 Hard) has $V_s=350$ and full ladder credit $D_s=450$; the raw score 2000 is compressed by the climb to 1950, shown as $\tilde R_s\approx1947$ after inactivity. A subtopic with $n_s\approx2$ (one Medium) has $V_s=33$ and $D_s=-248$, giving $R_s\approx986$. Across the profile's 20 known subtopics, ratings spanned 986--1947, so the estimate separates well-practised from barely practised subtopics; inactivity changes ratings by at most 80 points, which reflects the stated preference of learners that counts outweigh recency. Fig.~\ref{fig:volume} plots~\eqref{eq:volume} and~\eqref{eq:ladder}.
 
 \begin{figure}[t]
 \centering
 \begin{tikzpicture}
-\begin{axis}[width=0.95\columnwidth, height=4.2cm, xlabel={solved problems $n_s$}, ylabel={points},
-  xmin=0, xmax=120, ymin=0, ymax=380, legend pos=south east, legend style={font=\scriptsize},
+\begin{axis}[width=0.95\columnwidth, height=4.6cm, xlabel={solved problems in one band}, ylabel={points},
+  xmin=0, xmax=30, ymin=-320, ymax=470,
+  legend style={font=\scriptsize, at={(0.5,-0.32)}, anchor=north, legend columns=2, draw=none},
   tick label style={font=\scriptsize}, label style={font=\footnotesize}]
-\addplot[thick, domain=0:120, samples=100] {350*(1-exp(-x/20))};
-\addlegendentry{$V_s$}
-\addplot[thick, dashed, domain=0:120, samples=100] {350*(1-exp(-x/10))};
-\addlegendentry{$D_s$ (at cap)}
+\addplot[thick, dotted, domain=0:30, samples=120] {350*(1-exp(-x/20))};
+\addlegendentry{$V_s$ (volume)}
+\addplot[thick, domain=0:30, samples=120] {max(-300, min(450, 0.75*(1100 + 150*min(1, x/5) - 1500)))};
+\addlegendentry{$D_s$, Easy only}
+\addplot[thick, dashed, domain=0:30, samples=120] {max(-300, min(450, 0.75*(1100 + 150*min(1, x/5) + 400*min(1, x/10) - 1500)))};
+\addlegendentry{$D_s$, Medium only}
+\addplot[thick, dashdotted, domain=0:30, samples=120] {max(-300, min(450, 0.75*(1100 + 150*min(1, x/5) + 400*min(1, x/10) + 450*min(1, x/20) - 1500)))};
+\addlegendentry{$D_s$, Hard only}
 \end{axis}
 \end{tikzpicture}
-\caption{Volume term and the maximal difficulty term as functions of solved count.}
+\caption{Volume and difficulty-ladder points as functions of solves in a single band. Hard solves earn the most, but full credit takes 20 of them.}
 \label{fig:volume}
 \end{figure}
 
@@ -293,7 +317,7 @@ For an eligible, unsolved, non-hidden problem $p$ with trained set $M(p)$, let $
 \end{aligned}
 \label{eq:score}
 \end{equation}
-with $\beta_p=1.8$ if $p$ trains a subtopic marked learned in the last 14 days and 1 otherwise. The fit term peaks 100 points above the learner's level (Fig.~\ref{fig:fit}). Under~\eqref{eq:elo-expected}, a problem 100 points above the learner is solved cleanly with probability $0.36$; we return to this choice in Section~\ref{sec:v3}.
+with $\beta_p=1.8$ if $p$ trains a subtopic marked learned in the last 14 days and 1 otherwise. The fit term peaks 100 points above the learner's level (Fig.~\ref{fig:fit}). Under~\eqref{eq:elo-expected}, a problem 100 points above the learner is solved cleanly with probability $0.36$; Section~\ref{sec:v3} discusses an alternative that targets a predicted success probability directly.
 
 \begin{figure}[t]
 \centering
@@ -308,14 +332,14 @@ with $\beta_p=1.8$ if $p$ trains a subtopic marked learned in the last 14 days a
 \end{figure}
 
 \subsection{Diversity and revision}
-At most two problems per focus subtopic appear in a list. A subtopic is \emph{stale} if the learner has solved problems in it but has not practised it for 30 days and it was not marked learned recently. Stale subtopics are ranked by fewest solves, then longest idle. At most two of eight slots are revision slots: one new problem from the most neglected stale subtopics, and at most one previously solved problem whose last solve is older than 60 days. Revision picks are labelled and placed last. Algorithm~\ref{alg:rec} summarises the procedure.
+At most two problems per focus subtopic appear in a list. A subtopic is \emph{stale} if the learner has solved problems in it but has not practised it for 30 days and it was not marked learned recently. Stale subtopics are ranked by fewest solves, then longest idle. At most two of eight slots are revision slots: one new problem from the most neglected stale subtopics, and at most one previously solved problem whose last solve is older than 60 days. Revision picks are labelled and placed last. Problems the learner gave up on are withheld for 14 days and then return, labelled as retries. Algorithm~\ref{alg:rec} summarises the procedure.
 
 \begin{algorithm}[t]
 \caption{Recommendation}
 \label{alg:rec}
 \begin{algorithmic}[1]
 \Require known set $\overline{K}$, ratings $\tilde R$, limit $N$
-\State $C \gets \{p : \Req(p)\subseteq\overline{K},\ p \text{ not hidden}\}$
+\State $C \gets \{p : \Req(p)\subseteq\overline{K},\ p \text{ not hidden, no give-up in 14 days}\}$
 \State $F \gets$ unsolved problems in $C$, sorted by~\eqref{eq:score}
 \State $\mathcal{Z} \gets$ stale subtopics; $\text{rev}\gets[\,]$
 \If{no filter is active}
@@ -358,7 +382,7 @@ Reward/punishment perception & Discouragement from falling numbers \\
 \end{tabular}
 \end{table}
 
-Reading the current estimator against Glickman's survey reveals five issues.
+Reading the count-first estimator against Glickman's survey reveals five issues; Section~\ref{sec:v3} tests whether addressing them with a full Bayesian model is worthwhile.
 
 \emph{1) Estimates are treated as parameters.} $R_s$ is reported as a single number. A subtopic estimated from LeetCode's tag counts with zero tracked attempts is as ``certain'' as one with 50 logged attempts. Glickman's central recommendation is to report a variability measure with every rating~\cite{glickman1995guide}.
 
@@ -389,10 +413,10 @@ Reading the current estimator against Glickman's survey reveals five issues.
 \end{figure}
 
 %======================================================================
-\section{Proposed Model: Bayesian Bradley--Terry with Rating Deviations}
+\section{Alternative Evaluated: Bayesian Bradley--Terry with Rating Deviations}
 \label{sec:v3}
 %======================================================================
-We propose replacing~\eqref{eq:rating} with a per-subtopic Glicko model~\cite{glickman1999parameter} in which each problem is an opponent of known strength.
+To address the issues of Section~\ref{sec:chess}, we implemented a per-subtopic Glicko model~\cite{glickman1999parameter} in which each problem is an opponent of known strength, and compared it with the count-first model of Section~\ref{sec:skill}.
 
 \subsection{State and prior}
 Each known subtopic carries $(\mu_s,\phi_s)$, a rating and a rating deviation. The prior is $\mu_s=\mu_0$ from the profile and $\phi_s=350$. If only a tag-share estimate $n_s$ is available, it is treated as $n_s$ pseudo-wins against problems of typical difficulty in $s$, which raises $\mu_s$ and shrinks $\phi_s$ but less than real attempts would.
@@ -416,7 +440,7 @@ d^2 &= \Big[q^2 \textstyle\sum_j g(\phi_j)^2 E_j (1-E_j)\Big]^{-1}, \label{eq:d2
 Equation~\eqref{eq:mu} has the same shape as Elo's~\eqref{eq:elo-update}, but the effective $K$ is large when the subtopic is uncertain and small when it is well measured, exactly as Glickman recommends~\cite{glickman1995guide}. Solved volume still matters: every solve is a win against a known anchor, so many solves raise $\mu_s$ and shrink $\phi_s$. Unlike~\eqref{eq:volume}, the gain from a solve depends on its difficulty relative to the learner, so ten easy problems count for less than ten hard ones.
 
 \subsection{Outcomes}
-For tries we propose a Rao--Kupper threshold model~\cite{rao1967ties}: with a closeness parameter $\Theta$,
+A principled model for tries is a Rao--Kupper threshold model~\cite{rao1967ties}: with a closeness parameter $\Theta$,
 \begin{align}
 P(\text{clean}) &= \big(1+10^{(b_j + \Theta - \mu_s)/400}\big)^{-1},\\
 P(\text{give up}) &= \big(1+10^{(\mu_s + \Theta - b_j)/400}\big)^{-1},
@@ -424,14 +448,20 @@ P(\text{give up}) &= \big(1+10^{(\mu_s + \Theta - b_j)/400}\big)^{-1},
 with the remaining probability assigned to ``solved after retries''. With a session cookie, problems the judge marks as attempted but unsolved provide genuine losses, which removes the bias of observing only successes.
 
 \subsection{Time}
-Between sessions the deviation grows, $\phi_s \gets \min\!\big(\sqrt{\phi_s^2 + c^2 t},\,350\big)$, with $t$ in days and $c$ chosen so that an unpractised subtopic returns to near-provisional uncertainty after about a year. A small optional mean decay models forgetting~\cite{ebbinghaus1913memory}. Past attempts may also be down-weighted exponentially with a half-life, which Glickman prefers to the linear weighting of the PCA system~\cite{glickman1995guide}.
+Between sessions the deviation grows, $\phi_s \gets \min\!\big(\sqrt{\phi_s^2 + c^2 t},\,350\big)$, with $t$ in days and $c$ chosen so that an unpractised subtopic returns to near-provisional uncertainty after about two years. A small optional mean decay models forgetting~\cite{ebbinghaus1913memory}. Past attempts may also be down-weighted exponentially with a half-life, which Glickman prefers to the linear weighting of the PCA system~\cite{glickman1995guide}.
 
 \subsection{Uncertainty-aware recommendation}
 The predicted probability of a clean solve combines both deviations,
 \begin{equation}
 \hat p_j = \Big(1+10^{-g\left(\sqrt{\phi_s^2+\phi_j^2}\right)(\mu_s-b_j)/400}\Big)^{-1},
 \end{equation}
-and the fit term becomes a function of $\hat p_j$ centred on a target $p^\star$. The current design implicitly targets $p^\star\approx0.36$ for a clean solve; the 85\% rule~\cite{wilson2019eighty} suggests a much higher success rate for efficient learning. Because a clean solve is stricter than an eventual solve, we suggest $p^\star\in[0.5,0.7]$ for clean solves as a tunable starting point. Finally, sampling $\tilde\mu_s\sim\mathcal{N}(\mu_s,\phi_s^2)$ for every request before scoring (Thompson sampling~\cite{thompson1933likelihood}) automatically explores subtopics whose level is uncertain.
+and the fit term becomes a function of $\hat p_j$ centred on a target $p^\star$. The current design implicitly targets $p^\star\approx0.36$ for a clean solve; the 85\% rule~\cite{wilson2019eighty} suggests a much higher success rate for efficient learning. Because a clean solve is stricter than an eventual solve, we suggest $p^\star\in[0.5,0.7]$ for clean solves as a tunable starting point. Finally, sampling $\tilde\mu_s\sim\mathcal{N}(\mu_s,\phi_s^2)$ for every request before scoring (Thompson sampling~\cite{thompson1933likelihood}) would automatically explore subtopics whose level is uncertain.
+
+\subsection{Implementation}
+The model was implemented with these choices. Each subtopic's history is replayed oldest first, one attempt per rating period, keeping only the latest attempt per problem. Outcomes use fractional scores, as draws do in chess (clean 1, 2--3 tries 0.75, 4+ tries 0.5, tries unknown 0.9, give-up 0), and a hint adds $C=150$ points in~\eqref{eq:glicko-expected}. Solves estimated from tag counts are played as pseudo-solves against the profile prior with $\phi_j=100$ and score 0.8, since their tries are unknown and failures unseen. The time constant is $c=12.8$ per $\sqrt{\text{day}}$ (50 to 350 in about two years), evidence without a date is treated as 30 days older than the first dated attempt, weakness is measured on the conservative rating $\mu_s-\phi_s$, and the fit term is centred on $p^\star=0.6$.
+
+\subsection{Evaluation and decision}
+Three observations led us not to adopt the model. First, ratings were compressed: because many solves at one difficulty prove reliability at that difficulty rather than ability above it, volume mainly shrank $\phi_s$ ($\pm120$ after 10 pseudo-solves, $\pm36$ after 150) while $\mu_s$ levelled off about 250 points above the learner's typical difficulty. On the public test profile, the 20 known subtopics spanned only 2084--2230, against 986--1947 for the count-first model. Second, with an undated solved list (before submission histories were fetched), 39 of the author's 55 known subtopics remained provisional ($\phi_s>150$), which is honest but not useful. Third, the learner found the count-first ratings and their additive breakdown more faithful to their own sense of strength. We therefore retained the count-first estimator and kept the parts of this exploration that helped: attempt data from attempted-but-unsolved problems and submission histories, the 70\% acceptance pivot of~\eqref{eq:difficulty}, more evidence for harder problems (the ladder of~\eqref{eq:ladder}), and rating-dependent damping in the spirit of K-factors (the climb of~\eqref{eq:climb}). Glicko remains a candidate once dated, per-attempt data accumulate, when the uncertainty it reports becomes informative rather than dominant.
 
 %======================================================================
 \section{Can Reinforcement Learning Help?}
@@ -441,23 +471,23 @@ Problem selection can be cast as a Markov decision process $(\mathcal{X},\mathca
 
 The obstacles are practical. A single learner produces a few interactions per day, which is orders of magnitude less than model-free RL needs. Rewards are delayed and noisy, and Doroudi \emph{et~al.} report that the reward definition largely determines whether RL helps~\cite{doroudi2019reward}. Off-policy evaluation of a new policy is also hard without many users.
 
-Three tiers are therefore realistic. (i) \emph{Now:} a contextual bandit, i.e., Thompson sampling over $(\mu_s,\phi_s)$ as in Section~\ref{sec:v3}, or a progress-based bandit over (subtopic, difficulty offset) arms in the style of ZPDES~\cite{clement2015bandits}. (ii) \emph{Next:} model-based planning, using the Bayesian skill model as a simulator to evaluate sequencing policies before showing them to a learner. (iii) \emph{With many users:} offline RL on logged trajectories, and knowledge-tracing models such as DKT~\cite{piech2015deep} as richer state representations. In short, RL is applicable here, but the bandit is the version that the available data can support.
+Three tiers are therefore realistic. (i) \emph{Now:} a contextual bandit, i.e., Thompson sampling over $(\mu_s,\phi_s)$ as in Section~\ref{sec:v3}, or a progress-based bandit over (subtopic, difficulty offset) arms in the style of ZPDES~\cite{clement2015bandits}. (ii) \emph{Next:} model-based planning, using the Bayesian skill model as a simulator to evaluate sequencing policies before showing them to a learner. (iii) \emph{With many users:} offline RL on logged trajectories, and knowledge-tracing models such as DKT~\cite{piech2015deep} as richer state representations. In short, RL is applicable here, but the bandit is the version that the available data can support. In the current system both are deliberately deferred: recommendations remain deterministic and explainable while attempt logs accumulate.
 
 %======================================================================
 \section{Evaluation Plan}
 \label{sec:eval}
 %======================================================================
-The current system has not been evaluated empirically; its constants were set by hand and sanity-checked on public profiles. Every attempt is logged with the model's prediction at the time, which enables three evaluations: (1) calibration curves of predicted versus observed clean-solve rates per rating gap, mirroring Glickman's analysis of USCF games~\cite{glickman1995guide}; (2) Brier score and log loss of the current estimator against the proposed Glicko model; and (3) maximum-likelihood fitting of $C$, $\Theta$, $c$ and the targets of~\eqref{eq:score}. For recommendations, an A/B comparison of time-to-solve and retention on revision problems would measure whether the policy improves learning rather than merely predicting it.
+Beyond the acceptance-pivot analysis of~\eqref{eq:difficulty} and the qualitative comparison of Section~\ref{sec:v3}, the system has not been evaluated empirically; the ladder thresholds, climb thresholds and outcome scores were set by hand and checked on public profiles and the author's own. Every attempt is logged, which enables three evaluations: (1) calibration curves of predicted versus observed clean-solve rates per rating gap, mirroring Glickman's analysis of USCF games~\cite{glickman1995guide}; (2) Brier score and log loss of the count-first estimator against the Glicko alternative once dated attempt histories are available; and (3) maximum-likelihood fitting of the ladder thresholds $N_E,N_M,N_H$, the climb factors and the targets of~\eqref{eq:score}. For recommendations, an A/B comparison of time-to-solve and retention on revision problems would measure whether the policy improves learning rather than merely predicting it.
 
 %======================================================================
 \section{Limitations}
 %======================================================================
-Subtopic matching relies partly on title heuristics and can misassign problems. Problem difficulties are contest-derived for about two thirds of problems and estimated for the rest. Without a session cookie, solved counts per subtopic are estimates and attempt histories cover only the last 20 submissions. Learning gains and forgetting are modelled crudely, and the system serves a single learner, so population effects (e.g., calibrating problem difficulties from learners' data) are out of scope.
+Subtopic matching relies partly on title heuristics and can misassign problems. Problem difficulties are contest-derived for about two thirds of problems and estimated for the rest. Without a session cookie, solved counts and Easy/Medium/Hard splits per subtopic are estimates and attempt histories cover only the last 20 submissions; with a cookie, histories for large solved lists arrive over several synchronisations. The ladder uses the judge's difficulty labels, which are coarse compared with contest ratings, and hints are known only when the learner reports them. Learning gains and forgetting are modelled crudely, and the system serves a single learner, so population effects (e.g., calibrating problem difficulties from learners' data) are out of scope.
 
 %======================================================================
 \section{Conclusion}
 %======================================================================
-We described the mathematics of a practice coach that gates problems by learned prerequisites, estimates per-subtopic skill from volume, difficulty and attempt quality, and recommends interview-relevant problems in the learner's zone of proximal development. Viewed as a paired-comparison system with problems as fixed anchors, the design inherits both the strengths and the known pitfalls of Elo-style rating. The proposed Bayesian successor addresses the main pitfalls by representing uncertainty explicitly, and turns recommendation into a bandit problem that RL methods can later extend.
+We described the mathematics of a practice coach that gates problems by learned prerequisites, estimates per-subtopic skill from solved volume, a difficulty ladder that demands more practice on harder problems, and attempt quality, compresses high ratings so that they are harder to earn, and recommends interview-relevant problems in the learner's zone of proximal development. Viewed as a paired-comparison system with problems as fixed anchors, the design inherits both the strengths and the known pitfalls of Elo-style rating. A full Bayesian (Glicko) alternative was implemented and evaluated; it reported uncertainty honestly but compressed ratings and was judged less faithful with the data currently available, so the count-first model was kept and enriched with the ideas from that exploration. Uncertainty-aware estimation and bandit-based sequencing remain natural next steps once dated attempt data accumulate.
 
 %======================================================================
 \begin{thebibliography}{99}

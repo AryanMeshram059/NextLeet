@@ -25,9 +25,13 @@ With MiKTeX or TeX Live instead, run `pdflatex coach_ratings_ieee.tex` twice.
 2. System and data sources
 3. Problem model: difficulty anchors and interview importance
 4. Subtopic taxonomy, gating and the learn-next queue
-5. Current skill model (every formula and constant in `skill_model.py`)
-6. Recommendation (every formula in `recommender.py`), revision policy
+5. Skill model: volume, difficulty ladder, quality, climb, rust (every formula
+   and constant in `skill_model.py`)
+6. Recommendation (every formula in `recommender.py`), revision and retry policies
 7. Lessons from Glickman's "A Comprehensive Guide to Chess Ratings"
-8. Proposed Bayesian (Glicko-style) model
-9. Can reinforcement learning help?
+8. The Glicko alternative: implemented, evaluated, and why it was not adopted
+9. Can reinforcement learning help? (deferred)
 10. Evaluation plan, limitations
+
+The acceptance-rate pivot of 70% in the difficulty formula is backed by data:
+on 2,656 contest-rated problems it cut the mean error from -114 to +46 points.
