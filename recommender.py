@@ -7,6 +7,10 @@ Rules:
      practised in a long time: mostly NEW problems from those subtopics, and at
      most one problem you solved long ago.
   4. score = weakness x difficulty fit x just-learned bonus x interview importance
+     - weakness uses the conservative rating (rating - deviation), so subtopics
+       that aren't proven yet count as weak
+     - fit peaks where your predicted chance of a clean solve is TARGET_SOLVE
+  5. Problems you gave up on recently are skipped; older ones return as "Retry".
 """
 import json
 import math
@@ -16,8 +20,9 @@ from collections import defaultdict
 import catalog
 import skill_model
 
-STRETCH = 100              # ideal problem is this many points above your level
-FIT_WIDTH = 220
+TARGET_SOLVE = 0.6         # ideal predicted chance of a clean solve
+FIT_WIDTH = 0.2            # how fast fit falls off away from the target
+RETRY_AFTER_DAYS = 14      # a problem you gave up on can come back after this long
 LEARNED_BONUS = 1.8        # subtopics you marked learned recently
 LEARNED_WINDOW_DAYS = 14
 IMPORTANCE_WEIGHT = 1.5    # multiplier = 1 + 1.5 x importance (importance is 0..3)
@@ -33,9 +38,15 @@ def _state(conn, user_id, now):
     recent = {r["subtopic_id"] for r in known_rows if r["learned_at"] > now - LEARNED_WINDOW_DAYS * 86400}
     rows = conn.execute("SELECT * FROM subtopic_ratings WHERE user_id = ?", (user_id,)).fetchall()
     ratings = {r["subtopic_id"]: r for r in rows}
-    eff = {sid: skill_model.effective_rating(r["rating"], r["last_practiced"], now) for sid, r in ratings.items()}
-    overall = skill_model.overall_rating([r for r in rows if r["subtopic_id"] in known], now)
-    return tax, known, recent, ratings, eff, overall
+    eff = {sid: r["rating"] for sid, r in ratings.items()}
+    dev = {sid: (r["deviation"] if r["deviation"] is not None else skill_model.PHI_MAX) for sid, r in ratings.items()}
+    known_rows_r = [r for r in rows if r["subtopic_id"] in known]
+    overall = skill_model.overall_rating(known_rows_r, now)
+    # Conservative overall: same weighting, on rating - deviation.
+    wsum = sum(1 + r["solved_count"] for r in known_rows_r)
+    overall_cons = (sum((r["rating"] - dev[r["subtopic_id"]]) * (1 + r["solved_count"]) for r in known_rows_r) / wsum
+                    if wsum else overall - skill_model.PHI_MAX)
+    return tax, known, recent, ratings, eff, dev, overall, overall_cons
 
 
 def stale_subtopics(tax, known, ratings, now):
@@ -60,7 +71,7 @@ def recommend(conn, user_id, limit=8, subtopics=None, difficulties=None, intervi
     """subtopics / difficulties / interview_only filter the list; extra_known lets an
     explicit request include a subtopic you haven't marked learned yet."""
     now = time.time()
-    tax, known, recent, ratings, eff, overall = _state(conn, user_id, now)
+    tax, known, recent, ratings, eff, dev, overall, overall_cons = _state(conn, user_id, now)
     known = known | set(extra_known or ())
     subtopics = set(subtopics or ())
     difficulties = set(difficulties or ())
@@ -69,6 +80,12 @@ def recommend(conn, user_id, limit=8, subtopics=None, difficulties=None, intervi
 
     def rating_of(sid):
         return eff.get(sid, unknown_guess)
+
+    def dev_of(sid):
+        return dev.get(sid, skill_model.PHI_MAX)
+
+    def conservative(sid):
+        return rating_of(sid) - dev_of(sid)
 
     required, trains = defaultdict(set), defaultdict(set)
     for r in conn.execute("SELECT problem_slug, subtopic_id, matched FROM problem_subtopics"):
@@ -81,6 +98,9 @@ def recommend(conn, user_id, limit=8, subtopics=None, difficulties=None, intervi
                           "GROUP BY problem_slug", (user_id,)):
         solved_at[r[0]] = r[1]
     hidden = {r[0] for r in conn.execute("SELECT problem_slug FROM hidden_problems WHERE user_id = ?", (user_id,))}
+    gave_up = {r[0]: r[1] for r in conn.execute(
+        "SELECT problem_slug, MAX(attempted_at) FROM attempts WHERE user_id = ? AND solved = 0 GROUP BY problem_slug",
+        (user_id,))}
 
     problems = conn.execute("SELECT * FROM problems WHERE excluded = 0 AND (? OR paid_only = 0)",
                             (int(include_paid),)).fetchall()
@@ -97,16 +117,21 @@ def recommend(conn, user_id, limit=8, subtopics=None, difficulties=None, intervi
             continue
         if interview_only and (p["badges"] or "[]") == "[]":
             continue
+        if slug in gave_up and slug not in solved_at and now - (gave_up[slug] or 0) < RETRY_AFTER_DAYS * 86400:
+            continue   # gave up on it recently: give it a rest
         level = sum(rating_of(s) for s in subs) / len(subs)
-        weakest = min(subs, key=rating_of)
-        gap = overall - rating_of(weakest)
+        level_dev = sum(dev_of(s) for s in subs) / len(subs)
+        weakest = min(subs, key=conservative)
+        gap = overall_cons - conservative(weakest)
         weakness = 1 / (1 + math.exp(-gap / 120))
-        fit = math.exp(-((p["rating"] - (level + STRETCH)) / FIT_WIDTH) ** 2)
+        p_solve = skill_model.predicted_solve(level, level_dev, p["rating"],
+                                              skill_model.problem_deviation(p["rating_source"]))
+        fit = math.exp(-((p_solve - TARGET_SOLVE) / FIT_WIDTH) ** 2)
         boosted = next((s for s in subs if s in recent), None)
         importance = 1 + IMPORTANCE_WEIGHT * (p["importance"] or 0)
         score = weakness * fit * importance * (LEARNED_BONUS if boosted else 1.0)
         item = {"problem": p, "score": score, "subs": subs, "weakest": weakest, "boosted": boosted,
-                "fit": fit, "importance": importance}
+                "fit": fit, "importance": importance, "p_solve": p_solve, "retry": slug in gave_up}
         if slug in solved_at:
             if now - (solved_at[slug] or 0) > REVISIT_SOLVED_DAYS * 86400:
                 revisits.append(item)
@@ -128,10 +153,16 @@ def recommend(conn, user_id, limit=8, subtopics=None, difficulties=None, intervi
             reason = f"Revisit: you solved this {'long ago' if days > 3650 else f'{days} days ago'}; {name(focus)} is getting rusty"
         elif focus not in eff:
             reason = f"{name(focus)} is new for you: a gentle first try"
-        elif overall - rating_of(focus) > 40:
-            reason = f"{name(focus)} is a weak spot ({rating_of(focus):.0f} vs your {overall:.0f} average)"
+        elif overall_cons - conservative(focus) > 40:
+            unproven = dev_of(focus) > 150
+            reason = (f"{name(focus)} is {'not proven yet' if unproven else 'a weak spot'} "
+                      f"({rating_of(focus):.0f} ± {dev_of(focus):.0f} vs your {overall:.0f} average)")
         else:
-            reason = f"Good stretch in {name(focus)} ({rating_of(focus):.0f})"
+            reason = f"Good stretch in {name(focus)} ({rating_of(focus):.0f} ± {dev_of(focus):.0f})"
+        if kind in ("practice", "learned"):
+            reason += f" · ~{round(item['p_solve'] * 100)}% chance of a clean solve"
+            if item.get("retry"):
+                reason = "Retry: you attempted this before without solving it. " + reason
         return {"problem": p, "kind": kind, "reason": reason, "subtopic": focus, "subtopic_name": name(focus),
                 "subtopics": sorted(name(s) for s in item["subs"]), "badges": json.loads(p["badges"] or "[]")}
 

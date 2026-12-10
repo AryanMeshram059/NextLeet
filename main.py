@@ -68,8 +68,8 @@ def cmd_stats(args):
     s = service.stats()
     print(f"\n{s['username']}  -  overall level {s['overall']}  ({s['known_count']} subtopics known)\n")
     for t in s["subtopics"]:
-        rust = f"  (rusty, -{t['rust']})" if t["rust"] >= 1 else ""
-        print(f"{t['name'][:44]:<46}{t['rating']:>6}{t['solved']:>6}{rust}")
+        tag = "  (provisional)" if t["provisional"] else ""
+        print(f"{t['name'][:44]:<46}{t['rating']:>6} ± {t['deviation']:<4}{t['solved']:>6} solved{tag}")
 
 
 def cmd_recommend(args):

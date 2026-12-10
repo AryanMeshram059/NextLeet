@@ -194,11 +194,11 @@ def stats():
                 if r["subtopic_id"] in known and r["subtopic_id"] in tax.by_id]
         subs = []
         for r in rows:
-            eff = skill_model.effective_rating(r["rating"], r["last_practiced"], now)
             s = tax.by_id[r["subtopic_id"]]
-            subs.append({"id": s["id"], "name": s["name"], "category": s["category"], "rating": round(eff),
-                         "rust": round(r["rating"] - eff), "solved": r["solved_count"],
-                         "last_practiced": r["last_practiced"],
+            dev = r["deviation"] if r["deviation"] is not None else skill_model.PHI_MAX
+            subs.append({"id": s["id"], "name": s["name"], "category": s["category"], "rating": round(r["rating"]),
+                         "deviation": round(dev), "provisional": dev > 150, "rust": 0,
+                         "solved": r["solved_count"], "last_practiced": r["last_practiced"],
                          "breakdown": json.loads(r["breakdown"] or "{}")})
         subs.sort(key=lambda t: t["rating"], reverse=True)
         history = [dict(h) for h in conn.execute(

@@ -116,10 +116,10 @@ Fig.~\ref{fig:pipeline} shows the pipeline. A collector downloads, through the j
 \subsection{Difficulty}
 Each problem $p$ receives a difficulty $b_p$ on the chess-like scale. When a contest-derived rating $r^{\text{c}}_p$ exists (about 2{,}650 of 4{,}138 problems), $b_p=r^{\text{c}}_p$. Otherwise
 \begin{equation}
-b_p = \beta(d_p) + 8\,(50 - a_p),
+b_p = \beta(d_p) + 8\,(70 - a_p),
 \label{eq:difficulty}
 \end{equation}
-where $d_p\in\{\text{Easy},\text{Medium},\text{Hard}\}$, $\beta=(1250,1650,2100)$ and $a_p$ is the acceptance rate in percent; lower acceptance implies a harder problem. Problem ratings play the role that Glickman suggests for fixed-strength chess programs: \emph{anchors} whose strength does not drift~\cite{glickman1995guide}. Because learner ratings are always measured against anchors, the scale cannot inflate or deflate as the learner improves.
+where $d_p\in\{\text{Easy},\text{Medium},\text{Hard}\}$, $\beta=(1250,1650,2100)$ and $a_p$ is the acceptance rate in percent; lower acceptance implies a harder problem. The pivot of 70\% reflects that acceptance rates of 55--60\% are already low on the judge (the mean Medium is accepted 55.9\% of the time). On the 2{,}656 problems that have both a contest rating and an acceptance rate, raising the pivot from 50\% to 70\% reduced the mean error of~\eqref{eq:difficulty} from $-114$ to $+46$ points and its root-mean-square error from 245 to 221 points. Problem ratings play the role that Glickman suggests for fixed-strength chess programs: \emph{anchors} whose strength does not drift~\cite{glickman1995guide}. Because learner ratings are always measured against anchors, the scale cannot inflate or deflate as the learner improves.
 
 \subsection{Interview importance}
 Let $L(p)$ be the set of curated lists containing $p$ with weights $w_\ell$ (Table~\ref{tab:lists}), and let $\lambda_p,\delta_p$ be likes and dislikes. Popularity is
@@ -424,14 +424,18 @@ P(\text{give up}) &= \big(1+10^{(\mu_s + \Theta - b_j)/400}\big)^{-1},
 with the remaining probability assigned to ``solved after retries''. With a session cookie, problems the judge marks as attempted but unsolved provide genuine losses, which removes the bias of observing only successes.
 
 \subsection{Time}
-Between sessions the deviation grows, $\phi_s \gets \min\!\big(\sqrt{\phi_s^2 + c^2 t},\,350\big)$, with $t$ in days and $c$ chosen so that an unpractised subtopic returns to near-provisional uncertainty after about a year. A small optional mean decay models forgetting~\cite{ebbinghaus1913memory}. Past attempts may also be down-weighted exponentially with a half-life, which Glickman prefers to the linear weighting of the PCA system~\cite{glickman1995guide}.
+Between sessions the deviation grows, $\phi_s \gets \min\!\big(\sqrt{\phi_s^2 + c^2 t},\,350\big)$, with $t$ in days and $c$ chosen so that an unpractised subtopic returns to near-provisional uncertainty after about two years. A small optional mean decay models forgetting~\cite{ebbinghaus1913memory}. Past attempts may also be down-weighted exponentially with a half-life, which Glickman prefers to the linear weighting of the PCA system~\cite{glickman1995guide}.
 
 \subsection{Uncertainty-aware recommendation}
 The predicted probability of a clean solve combines both deviations,
 \begin{equation}
 \hat p_j = \Big(1+10^{-g\left(\sqrt{\phi_s^2+\phi_j^2}\right)(\mu_s-b_j)/400}\Big)^{-1},
 \end{equation}
-and the fit term becomes a function of $\hat p_j$ centred on a target $p^\star$. The current design implicitly targets $p^\star\approx0.36$ for a clean solve; the 85\% rule~\cite{wilson2019eighty} suggests a much higher success rate for efficient learning. Because a clean solve is stricter than an eventual solve, we suggest $p^\star\in[0.5,0.7]$ for clean solves as a tunable starting point. Finally, sampling $\tilde\mu_s\sim\mathcal{N}(\mu_s,\phi_s^2)$ for every request before scoring (Thompson sampling~\cite{thompson1933likelihood}) automatically explores subtopics whose level is uncertain.
+and the fit term becomes a function of $\hat p_j$ centred on a target $p^\star$. The current design implicitly targets $p^\star\approx0.36$ for a clean solve; the 85\% rule~\cite{wilson2019eighty} suggests a much higher success rate for efficient learning. Because a clean solve is stricter than an eventual solve, we suggest $p^\star\in[0.5,0.7]$ for clean solves as a tunable starting point. Finally, sampling $\tilde\mu_s\sim\mathcal{N}(\mu_s,\phi_s^2)$ for every request before scoring (Thompson sampling~\cite{thompson1933likelihood}) would automatically explore subtopics whose level is uncertain.
+
+\subsection{Implementation}
+\label{sec:impl}
+The model has been implemented with the following concrete choices. (i) Each subtopic's history is replayed oldest first, one attempt per rating period, keeping only the latest attempt per problem so that a later solve supersedes an earlier give-up. (ii) Outcomes use fractional scores, as draws do in chess, instead of the threshold model: a clean solve scores 1, a solve after 2--3 tries 0.75, after four or more 0.5, with unknown tries 0.9, and a give-up 0; a problem that was attempted but never solved counts as a give-up. A hint adds $C=150$ points to the learner's strength in~\eqref{eq:glicko-expected}. (iii) Pseudo-solves derived from tag counts are played against the prior with $\phi_j=100$ and score 0.8, since their tries are unknown and failures are never observed; ratings therefore level off about 250 points above the learner's typical difficulty while $\phi_s$ keeps shrinking (from $\pm120$ after 10 solves to $\pm36$ after 150). (iv) $c=12.8$ per $\sqrt{\text{day}}$, so $\phi$ grows from 50 to 350 in about two years without practice, with no mean decay; evidence without a date is treated as 30 days older than the first dated attempt. (v) The recommender measures weakness on the conservative rating $\mu_s-\phi_s$, so unproven subtopics count as weak, and centres the fit term on $p^\star=0.6$ with width 0.2. (vi) Thompson sampling, bandits and other RL methods were deliberately left out of this version (Section~\ref{sec:rl}). (vii) With a session cookie, the full submission history of each solved or attempted problem is read once and cached, giving exact tries and dates for every problem.
 
 %======================================================================
 \section{Can Reinforcement Learning Help?}

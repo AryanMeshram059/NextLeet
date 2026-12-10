@@ -56,7 +56,7 @@
   .sticky-actions { position: sticky; bottom: 0; background: var(--card); padding: 12px 0 0; margin-top: 12px; border-top: 1px solid var(--border); display: flex; gap: 12px; align-items: center; }
   /* subtopic list */
   .topics { max-height: 380px; overflow-y: auto; }
-  .topic { display: grid; grid-template-columns: 170px 1fr 48px; gap: 10px; align-items: center; padding: 4px 0; font-size: 13px; }
+  .topic { display: grid; grid-template-columns: 160px 1fr 86px; gap: 10px; align-items: center; padding: 4px 0; font-size: 13px; }
   .topic .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .bar { height: 8px; background: var(--border); border-radius: 4px; overflow: hidden; }
   .bar > div { height: 100%; background: var(--accent); border-radius: 4px; }
@@ -392,22 +392,29 @@ function renderTopics(subs, overall) {
   const box = $("topics"); box.replaceChildren();
   if (!subs.length) { box.append(el("div", { class: "muted", text: "No ratings yet." })); return; }
   const max = Math.max(...subs.map(t => t.rating), 1600), min = 1100;
-  const sign = v => (v >= 0 ? "+" : "−") + Math.abs(v);
   subs.forEach(t => {
     const b = t.breakdown || {};
     const pct = Math.max(3, ((t.rating - min) / (max - min)) * 100);
     const name = el("div", { class: "name", title: `${t.name} · ${t.category}`, text: t.name });
-    if (t.rust > 0) name.append(el("span", { class: "rust", text: ` rusty -${t.rust}` }));
-    // The rating's parts: volume first, since how much you've solved matters most.
-    const parts = [`1200 base`, `${sign(b.volume || 0)} for ${b.estimated ? "~" : ""}${b.solved ?? t.solved} solved`,
-      `${sign(b.difficulty || 0)} difficulty (avg ${b.avg_difficulty || "?"})`];
-    if (b.signals) parts.push(`${sign(b.quality || 0)} from ${b.signals} tracked attempt${b.signals === 1 ? "" : "s"} (tries/hints)`);
-    if (t.rust > 0) parts.push(`−${t.rust} rust`);
+    if (t.provisional) name.append(el("span", { class: "rust", text: " provisional" }));
+    // How the Glicko estimate was built: prior, evidence, and the remaining uncertainty.
+    const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+    const parts = [`Started from your profile level ${b.prior ?? "?"} (±350)`];
+    if (b.pseudo) parts.push(`~${b.pseudo} solves estimated from LeetCode's tag counts`);
+    const tracked = [];
+    if (b.clean) tracked.push(`${b.clean} clean`);
+    if (b.retries) tracked.push(`${b.retries} after retries`);
+    if (b.unknown_tries) tracked.push(`${b.unknown_tries} tries unknown`);
+    if (b.hints) tracked.push(`${b.hints} with hints`);
+    if (b.gave_up) tracked.push(`${b.gave_up} gave up`);
+    if (b.attempts) parts.push(`${plural(b.attempts, "tracked problem")}: ${tracked.join(", ")}`);
+    parts.push(`now ${t.rating} ± ${t.deviation}` + (t.provisional ? " (provisional: more attempts will pin it down)" : ""));
     const detail = el("div", { class: "note hidden", style: "grid-column: 1 / 4; margin: 0 0 6px",
-      text: parts.join("  ·  ") + (b.estimated ? "  (~ = estimated from LeetCode's per-tag counts; add your cookie for exact numbers)" : "") });
+      text: parts.join("  ·  ") + (b.estimated ? "  (add your cookie for exact numbers)" : "") });
     const row = el("div", { class: "topic", style: "cursor:pointer", title: "Click to see how this rating is calculated" }, name,
-      el("div", { class: "bar" }, el("div", { class: t.rating < overall - 100 ? "weak" : "", style: `width:${pct}%` })),
-      el("div", { class: "rating", text: t.rating }), detail);
+      el("div", { class: "bar" }, el("div", { class: t.rating - t.deviation < overall - 250 ? "weak" : "", style: `width:${pct}%` })),
+      el("div", { class: "rating", text: `${t.rating}`, title: `± ${t.deviation}` },
+        el("span", { class: "muted", style: "font-size:10px", text: ` ±${t.deviation}` })), detail);
     row.addEventListener("click", () => detail.classList.toggle("hidden"));
     box.append(row);
   });

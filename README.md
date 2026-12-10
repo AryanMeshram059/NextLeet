@@ -33,20 +33,27 @@ The cookie works like your LeetCode login, so remove it if you share this comput
 
 ## How ratings work
 
-Each subtopic's rating is recomputed from your data (click a subtopic on the
-dashboard to see its parts):
+Each subtopic has a **Glicko rating**, as in chess: a rating and a deviation
+(`2150 ± 90`). Every attempt is a "game" against the problem, whose difficulty
+is a fixed anchor. Click a subtopic on the dashboard to see how it was built.
 
-    rating = 1200 + volume + difficulty + quality - rust
+- **Start:** your profile level (Easy/Medium/Hard mix and contest rating), ± 350.
+- **Each attempt** moves the rating; a lot while it's uncertain, little once
+  it's well measured. Scores: clean solve 1, 2-3 tries 0.75, 4+ tries 0.5,
+  tries unknown 0.9, gave up 0 (a problem attempted but never solved counts as
+  a give-up). A hint counts like the white pieces' advantage: +150 to your
+  strength for that attempt, so a hinted solve proves less.
+- **Volume:** solved counts shrink the ± a lot. Without the cookie, LeetCode's
+  per-tag counts become estimated solves at your typical difficulty, so the
+  rating levels off about 250 above it (more volume = more certainty).
+- **Time:** the ± grows with inactivity (50 -> 350 in about two years); the
+  rating itself doesn't drop. Subtopics with ± over 150 are **provisional**.
+- **Tries:** read from LeetCode automatically (exactly, for every problem, with
+  the cookie: histories are read once and cached, 150 per sync). Tick **hint**
+  on a solve in Recent activity if you needed help.
 
-- **volume** (largest part): how many problems you've solved in it. 10 -> +138,
-  20 -> +221, 40 -> +303, max +350. Exact with the cookie; otherwise estimated
-  from LeetCode's per-tag counts (marked `~`).
-- **difficulty**: how hard those problems were, blended with your profile
-  (Easy/Medium/Hard mix and contest rating) when there are few examples.
-- **quality**: tries, hints and give-ups on attempts the app tracked (at most +/-150).
-  Tries are read from LeetCode automatically; tick **hint** on a solve in
-  Recent activity if you needed help, since LeetCode doesn't record that.
-- **rust**: only after 30 days without practice, at most -80.
+Problem difficulty: contest rating where one exists, otherwise
+`base(Easy 1250 / Medium 1650 / Hard 2100) + 8 x (70 - acceptance %)`.
 
 ## How recommendations work (no AI)
 
@@ -58,8 +65,11 @@ dashboard to see its parts):
    subtopics you've practised before but not in 30+ days. Usually a *new*
    problem from that subtopic, and at most one problem you solved 60+ days ago.
 3. **Score** = weakness x difficulty fit x interview importance x just-learned bonus.
-   - Weakness: your weakest subtopic in the problem vs. your average.
-   - Fit: peaks about 100 points above your level in that subtopic.
+   - Weakness: your weakest subtopic in the problem, on the conservative
+     rating (rating - deviation), so unproven subtopics count as weak.
+   - Fit: peaks where your predicted chance of a clean solve is 60%.
+   - Problems you gave up on in the last 14 days are skipped; older ones come
+     back labelled "Retry".
    - Interview importance: NeetCode 150, Blind 75, LeetCode's Top Interview 150,
      LeetCode 75, Top 100 Liked, the DP / binary search / graph study plans,
      plus likes on LeetCode.
