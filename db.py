@@ -150,11 +150,13 @@ def _migrate(conn):
         return
     tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
     if version in (2, 3):
-        # Step-by-step upgrades that keep your data.
-        if version == 2:   # 2 -> 3: rating breakdowns, tag shares
+        # Upgrades that keep your data. Columns are added only if missing, so
+        # switching between git branches (which may reset user_version) is safe.
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(subtopic_ratings)")}
+        if "breakdown" not in cols:   # 2 -> 3: rating breakdowns
             conn.execute("ALTER TABLE subtopic_ratings ADD COLUMN breakdown TEXT")
-        # 3 -> 4: rating deviations, submission-history cache
-        conn.execute("ALTER TABLE subtopic_ratings ADD COLUMN deviation REAL")
+        if "deviation" not in cols:   # 3 -> 4: rating deviations, submission-history cache
+            conn.execute("ALTER TABLE subtopic_ratings ADD COLUMN deviation REAL")
         conn.executescript(SCHEMA)
         conn.execute("DELETE FROM meta WHERE key = 'taxonomy_hash'")   # re-map problems
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
