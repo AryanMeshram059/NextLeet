@@ -129,6 +129,14 @@ def fetch_full_solved_list(cookie):
     return [p["titleSlug"] for p in solved]
 
 
+def fetch_tried_list(cookie):
+    """Problems you've attempted but never solved (needs your cookie)."""
+    if not cookie:
+        return None
+    tried = fetch_all_problems(filters={"status": "TRIED"}, session_cookie=cookie)
+    return [p["titleSlug"] for p in tried]
+
+
 NEETCODE_URL = "https://raw.githubusercontent.com/neetcode-gh/leetcode/main/.problemSiteData.json"
 
 

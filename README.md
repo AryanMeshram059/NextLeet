@@ -36,17 +36,29 @@ The cookie works like your LeetCode login, so remove it if you share this comput
 Each subtopic's rating is recomputed from your data (click a subtopic on the
 dashboard to see its parts):
 
-    rating = 1200 + volume + difficulty + quality - rust
+    rating = climb(1200 + volume + difficulty + quality) - rust
 
 - **volume** (largest part): how many problems you've solved in it. 10 -> +138,
   20 -> +221, 40 -> +303, max +350. Exact with the cookie; otherwise estimated
   from LeetCode's per-tag counts (marked `~`).
-- **difficulty**: how hard those problems were, blended with your profile
-  (Easy/Medium/Hard mix and contest rating) when there are few examples.
-- **quality**: tries, hints and give-ups on attempts the app tracked (at most +/-150).
-  Tries are read from LeetCode automatically; tick **hint** on a solve in
-  Recent activity if you needed help, since LeetCode doesn't record that.
+- **difficulty ladder**: harder problems need more solves to count. Full credit
+  for a band takes 5 Easy, 10 Medium or 20 Hard solves (partial credit in
+  between; a harder solve also counts toward every easier band). Your level
+  climbs 1100 -> 1250 (Easy) -> 1650 (Medium) -> 2100 (Hard), worth -300..+450.
+  Band counts are exact with the cookie, otherwise split like your overall mix.
+- **quality**: tries, hints and give-ups on attempts the app tracked (at most
+  +/-150). 1-2 tries = clean (1.0), 3-4 = 0.8, 5+ = 0.65, hint = 0.55, gave
+  up = 0. A problem attempted but never solved counts as a give-up.
+- **climb**: higher ratings are harder to earn: points above 1800 count 3/4,
+  above 2100 they count 1/2 (like chess K-factors 32 -> 24 -> 16).
 - **rust**: only after 30 days without practice, at most -80.
+
+Tries are read from LeetCode automatically (with the cookie, from each
+problem's full submission history, read once and cached, 150 per sync). Tick
+**hint** on a solve in Recent activity if you needed help.
+
+Problem difficulty: contest rating where one exists, otherwise
+`base(Easy 1250 / Medium 1650 / Hard 2100) + 8 x (70 - acceptance %)`.
 
 ## How recommendations work (no AI)
 

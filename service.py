@@ -59,7 +59,8 @@ def _create_user(username):
         if existing:
             conn.execute("UPDATE users SET leetcode_username = ?, tag_counts = NULL, onboarded = 0 WHERE id = 1",
                          (username,))
-            for table in ("subtopic_ratings", "attempts", "known_subtopics", "hidden_problems", "rating_history", "settings"):
+            for table in ("subtopic_ratings", "attempts", "known_subtopics", "hidden_problems", "rating_history",
+                          "settings", "history_fetched"):
                 conn.execute(f"DELETE FROM {table} WHERE user_id = 1")
             return f"Switched to '{username}'."
         conn.execute("INSERT INTO users (id, leetcode_username) VALUES (1, ?)", (username,))

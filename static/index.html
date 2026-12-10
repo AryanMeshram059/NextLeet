@@ -399,9 +399,14 @@ function renderTopics(subs, overall) {
     const name = el("div", { class: "name", title: `${t.name} · ${t.category}`, text: t.name });
     if (t.rust > 0) name.append(el("span", { class: "rust", text: ` rusty -${t.rust}` }));
     // The rating's parts: volume first, since how much you've solved matters most.
-    const parts = [`1200 base`, `${sign(b.volume || 0)} for ${b.estimated ? "~" : ""}${b.solved ?? t.solved} solved`,
-      `${sign(b.difficulty || 0)} difficulty (avg ${b.avg_difficulty || "?"})`];
-    if (b.signals) parts.push(`${sign(b.quality || 0)} from ${b.signals} tracked attempt${b.signals === 1 ? "" : "s"} (tries/hints)`);
+    const parts = [`1200 base`, `${sign(b.volume || 0)} for ${b.estimated ? "~" : ""}${b.solved ?? t.solved} solved`];
+    // Difficulty ladder: harder bands need more solves for full credit.
+    if (b.bands && b.need) {
+      const band = k => `${k} ${b.bands[k]}/${b.need[k]}`;
+      parts.push(`${sign(b.difficulty || 0)} difficulty ladder (${["Easy", "Medium", "Hard"].map(band).join(", ")} → level ${b.level})`);
+    }
+    if (b.signals) parts.push(`${sign(b.quality || 0)} from ${b.signals} tracked attempt${b.signals === 1 ? "" : "s"} (tries/hints/give-ups)`);
+    if (b.climb) parts.push(`${sign(b.climb)} climb (points above 1800 count ¾, above 2100 ½)`);
     if (t.rust > 0) parts.push(`−${t.rust} rust`);
     const detail = el("div", { class: "note hidden", style: "grid-column: 1 / 4; margin: 0 0 6px",
       text: parts.join("  ·  ") + (b.estimated ? "  (~ = estimated from LeetCode's per-tag counts; add your cookie for exact numbers)" : "") });

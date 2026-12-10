@@ -145,8 +145,11 @@ def taxonomy():
     return _load(TAXONOMY_PATH.stat().st_mtime)
 
 
+MAPPING_VERSION = b"difficulty-pivot-70"   # change to force a re-map after formula changes
+
+
 def taxonomy_hash():
-    return hashlib.sha1(TAXONOMY_PATH.read_bytes()).hexdigest()
+    return hashlib.sha1(TAXONOMY_PATH.read_bytes() + MAPPING_VERSION).hexdigest()
 
 
 def popularity(likes, dislikes):
@@ -162,7 +165,13 @@ def popularity(likes, dislikes):
 def rebuild_mapping(conn):
     """(Re)compute subtopics and importance for every problem. Fast (~1s), so it
     simply runs whenever taxonomy.json or the problem data changes."""
+    import skill_model   # local import: skill_model imports this module
     tax = taxonomy()
+    # Re-estimate difficulties that don't come from contests (the formula may have changed).
+    for slug, diff, ac in conn.execute(
+            "SELECT slug, difficulty, ac_rate FROM problems WHERE rating_source = 'estimated'").fetchall():
+        conn.execute("UPDATE problems SET rating = ? WHERE slug = ?",
+                     (skill_model.estimate_problem_rating(diff, ac), slug))
     tags_by = {}
     for r in conn.execute("SELECT problem_slug, tag_slug FROM problem_tags"):
         tags_by.setdefault(r[0], set()).add(r[1])
@@ -218,3 +227,6 @@ def ensure_mapping(conn):
     row = conn.execute("SELECT value FROM meta WHERE key = 'taxonomy_hash'").fetchone()
     if row is None or row[0] != taxonomy_hash():
         rebuild_mapping(conn)
+        import skill_model   # ratings depend on the mapping and on problem difficulties
+        for user in conn.execute("SELECT * FROM users").fetchall():
+            skill_model.recompute(conn, user)

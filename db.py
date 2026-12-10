@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 DB_PATH = Path(__file__).parent / "data" / "coach.db"
-SCHEMA_VERSION = 3   # bump when the schema changes (see _migrate)
+SCHEMA_VERSION = 4   # bump when the schema changes (see _migrate)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -77,7 +77,16 @@ CREATE TABLE IF NOT EXISTS subtopic_ratings (
     solved_count   INTEGER DEFAULT 0,
     last_practiced INTEGER,                 -- unix time, NULL if unknown
     breakdown      TEXT,                    -- JSON: how the rating was computed
+    deviation      REAL,                    -- rating deviation (Glicko RD): the +/- uncertainty
     PRIMARY KEY (user_id, subtopic_id)
+);
+
+-- Per user: problems whose full submission history was already read (with the
+-- cookie), so later syncs don't fetch it again.
+CREATE TABLE IF NOT EXISTS history_fetched (
+    user_id      INTEGER NOT NULL REFERENCES users(id),
+    problem_slug TEXT NOT NULL,
+    PRIMARY KEY (user_id, problem_slug)
 );
 
 -- Share of each tag's problems that belong to a subtopic: used to estimate
@@ -140,11 +149,16 @@ def _migrate(conn):
     if version == SCHEMA_VERSION:
         return
     tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
-    if version == 2:
-        # 2 -> 3 keeps your data: one new column, one new table, and a re-map.
-        conn.execute("ALTER TABLE subtopic_ratings ADD COLUMN breakdown TEXT")
+    if version in (2, 3):
+        # Upgrades that keep your data. Columns are added only if missing, so
+        # switching between git branches (which may reset user_version) is safe.
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(subtopic_ratings)")}
+        if "breakdown" not in cols:   # 2 -> 3: rating breakdowns
+            conn.execute("ALTER TABLE subtopic_ratings ADD COLUMN breakdown TEXT")
+        if "deviation" not in cols:   # 3 -> 4: rating deviations, submission-history cache
+            conn.execute("ALTER TABLE subtopic_ratings ADD COLUMN deviation REAL")
         conn.executescript(SCHEMA)
-        conn.execute("DELETE FROM meta WHERE key = 'taxonomy_hash'")
+        conn.execute("DELETE FROM meta WHERE key = 'taxonomy_hash'")   # re-map problems
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         return
     if tables and version < SCHEMA_VERSION:

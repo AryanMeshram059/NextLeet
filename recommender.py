@@ -7,6 +7,7 @@ Rules:
      practised in a long time: mostly NEW problems from those subtopics, and at
      most one problem you solved long ago.
   4. score = weakness x difficulty fit x just-learned bonus x interview importance
+  5. Problems you gave up on recently are skipped; older ones return as "Retry".
 """
 import json
 import math
@@ -24,6 +25,7 @@ IMPORTANCE_WEIGHT = 1.5    # multiplier = 1 + 1.5 x importance (importance is 0.
 MAX_PER_SUBTOPIC = 2       # keep the list varied
 STALE_DAYS = 30            # a subtopic needs revision after this long without practice
 REVISIT_SOLVED_DAYS = 60   # only re-suggest a solved problem after this long
+RETRY_AFTER_DAYS = 14      # a problem you gave up on can come back after this long
 
 
 def _state(conn, user_id, now):
@@ -81,6 +83,9 @@ def recommend(conn, user_id, limit=8, subtopics=None, difficulties=None, intervi
                           "GROUP BY problem_slug", (user_id,)):
         solved_at[r[0]] = r[1]
     hidden = {r[0] for r in conn.execute("SELECT problem_slug FROM hidden_problems WHERE user_id = ?", (user_id,))}
+    gave_up = {r[0]: r[1] for r in conn.execute(
+        "SELECT problem_slug, MAX(attempted_at) FROM attempts WHERE user_id = ? AND solved = 0 GROUP BY problem_slug",
+        (user_id,))}
 
     problems = conn.execute("SELECT * FROM problems WHERE excluded = 0 AND (? OR paid_only = 0)",
                             (int(include_paid),)).fetchall()
@@ -97,6 +102,8 @@ def recommend(conn, user_id, limit=8, subtopics=None, difficulties=None, intervi
             continue
         if interview_only and (p["badges"] or "[]") == "[]":
             continue
+        if slug in gave_up and slug not in solved_at and now - (gave_up[slug] or 0) < RETRY_AFTER_DAYS * 86400:
+            continue   # gave up on it recently: give it a rest
         level = sum(rating_of(s) for s in subs) / len(subs)
         weakest = min(subs, key=rating_of)
         gap = overall - rating_of(weakest)
@@ -106,7 +113,7 @@ def recommend(conn, user_id, limit=8, subtopics=None, difficulties=None, intervi
         importance = 1 + IMPORTANCE_WEIGHT * (p["importance"] or 0)
         score = weakness * fit * importance * (LEARNED_BONUS if boosted else 1.0)
         item = {"problem": p, "score": score, "subs": subs, "weakest": weakest, "boosted": boosted,
-                "fit": fit, "importance": importance}
+                "fit": fit, "importance": importance, "retry": slug in gave_up}
         if slug in solved_at:
             if now - (solved_at[slug] or 0) > REVISIT_SOLVED_DAYS * 86400:
                 revisits.append(item)
@@ -132,6 +139,8 @@ def recommend(conn, user_id, limit=8, subtopics=None, difficulties=None, intervi
             reason = f"{name(focus)} is a weak spot ({rating_of(focus):.0f} vs your {overall:.0f} average)"
         else:
             reason = f"Good stretch in {name(focus)} ({rating_of(focus):.0f})"
+        if kind in ("practice", "learned") and item.get("retry"):
+            reason = "Retry: you attempted this before without solving it. " + reason
         return {"problem": p, "kind": kind, "reason": reason, "subtopic": focus, "subtopic_name": name(focus),
                 "subtopics": sorted(name(s) for s in item["subs"]), "badges": json.loads(p["badges"] or "[]")}
 

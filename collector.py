@@ -60,42 +60,82 @@ def _result(job, what, default):
         return default
 
 
-def _tries_from_window(submissions):
-    """Tries for each accepted submission, from your last ~20 submissions (public).
-    tries = wrong submissions to that problem since your previous accept of it, + 1.
-    Unknown (None) when the accept is too close to the start of the window to be sure."""
+def _read_window(submissions):
+    """From your last ~20 submissions (public), per problem:
+    tries[slug]  = wrong submissions before the accept + 1 (None if the accept sits
+                   too close to the start of the window to be sure)
+    failed[slug] = (failures, last time) for problems with failures but no accept:
+                   attempted and not solved, which counts as a give-up."""
     subs = sorted((int(s["timestamp"]), s["titleSlug"], s["statusDisplay"]) for s in submissions)
-    out, wrong = {}, {}
+    tries, wrong, last_fail, accepted = {}, {}, {}, set()
     for i, (ts, slug, status) in enumerate(subs):
         if status == "Accepted":
-            if slug not in out:
+            if slug not in tries:
                 n = wrong.get(slug, 0)
-                out[slug] = None if (n == 0 and i < 3) else n + 1
+                tries[slug] = None if (n == 0 and i < 3) else n + 1
+            accepted.add(slug)
             wrong[slug] = 0
         else:
             wrong[slug] = wrong.get(slug, 0) + 1
-    return out
+            last_fail[slug] = ts
+    failed = {s: (wrong[s], last_fail[s]) for s in last_fail if s not in accepted}
+    return tries, failed
 
 
-def _exact_tries(cookie, slugs):
-    """With your cookie: exact tries from each problem's full submission history."""
+def _summarize_history(history):
+    """A problem's full submission history -> (solved, tries, time).
+    Solved: tries until the first accept, and when that accept happened.
+    Not solved: number of attempts, and when the last one happened."""
+    for n, (ts, status) in enumerate(history, 1):
+        if status == "Accepted":
+            return True, n, ts
+    if history:
+        return False, len(history), history[-1][0]
+    return None, None, None
+
+
+HISTORY_BATCH = 150   # problem histories read per sync (each is one request)
+
+
+def _fill_histories(conn, user, cookie):
+    """With your cookie: read the submission history of problems we don't have
+    exact tries for yet, newest first. Cached, so it's a one-time cost per problem."""
+    uid = user["id"]
+    todo = [r[0] for r in conn.execute("""
+        SELECT a.problem_slug FROM attempts a
+        WHERE a.user_id = ? AND a.source IN ('leetcode', 'leetcode-tried', 'leetcode-full')
+          AND NOT EXISTS (SELECT 1 FROM history_fetched h WHERE h.user_id = a.user_id AND h.problem_slug = a.problem_slug)
+        GROUP BY a.problem_slug
+        ORDER BY MAX(a.attempted_at) DESC, MIN(a.source = 'leetcode-full')
+    """, (uid,))]
+    batch, remaining = todo[:HISTORY_BATCH], max(0, len(todo) - HISTORY_BATCH)
+
     def one(slug):
         try:
-            history = api.fetch_question_submissions(cookie, slug)
+            return slug, _summarize_history(api.fetch_question_submissions(cookie, slug))
         except Exception:
             return slug, None
-        tries = 0
-        for _, status in history:
-            tries += 1
-            if status == "Accepted":
-                return slug, tries
-        return slug, None
     with ThreadPoolExecutor(max_workers=6) as pool:
-        return dict(pool.map(one, slugs))
+        results = list(pool.map(one, batch))
+
+    for slug, summary in results:
+        if summary is None:          # request failed: try again next sync
+            continue
+        solved, tries, ts = summary
+        if solved:
+            conn.execute("""UPDATE attempts SET tries = ?, attempted_at = CASE WHEN attempted_at = 0 THEN ? ELSE attempted_at END
+                            WHERE user_id = ? AND problem_slug = ? AND solved = 1 AND source IN ('leetcode', 'leetcode-full')""",
+                         (tries, ts, uid, slug))
+        elif solved is False:
+            conn.execute("""UPDATE attempts SET tries = ?, attempted_at = ?
+                            WHERE user_id = ? AND problem_slug = ? AND source = 'leetcode-tried'""", (tries, ts, uid, slug))
+        conn.execute("INSERT OR IGNORE INTO history_fetched (user_id, problem_slug) VALUES (?, ?)", (uid, slug))
+    return len(results), remaining
 
 
 def sync_user(conn, user):
-    """Fetch your profile, recent solves (with tries), and your full solved list if you gave a cookie."""
+    """Fetch your profile, recent solves and failures (with tries), and, with a
+    cookie, your full solved and attempted lists with exact tries."""
     uid = user["id"]
     profile = api.fetch_user_profile(user["leetcode_username"])
     counts = {}
@@ -107,12 +147,13 @@ def sync_user(conn, user):
     user = db.get_user(conn)
 
     cookie = _check_cookie(conn, user)
-    imported = _import_full_solved_list(conn, user, cookie) if cookie else None
+    imported = tried_total = None
+    if cookie:
+        imported = _import_full_solved_list(conn, user, cookie)
+        tried_total = _import_tried_list(conn, user, cookie)
 
     recent = api.fetch_recent_accepted(user["leetcode_username"])
-    tries = _tries_from_window(api.fetch_recent_submissions(user["leetcode_username"]))
-    if cookie:
-        tries.update({k: v for k, v in _exact_tries(cookie, [s["titleSlug"] for s in recent]).items() if v})
+    tries, failed = _read_window(api.fetch_recent_submissions(user["leetcode_username"]))
     new = 0
     for sub in recent:
         slug, t = sub["titleSlug"], tries.get(sub["titleSlug"])
@@ -126,11 +167,29 @@ def sync_user(conn, user):
         # A full-list row (no date) is replaced by this dated one.
         conn.execute("DELETE FROM attempts WHERE user_id = ? AND problem_slug = ? AND source = 'leetcode-full'", (uid, slug))
 
+    # Attempted but not solved (in the recent window): a give-up.
+    for slug, (n, ts) in failed.items():
+        exists = conn.execute("SELECT 1 FROM attempts WHERE user_id = ? AND problem_slug = ? AND (solved = 1 OR source = 'leetcode-tried')",
+                              (uid, slug)).fetchone()
+        if exists:
+            conn.execute("UPDATE attempts SET tries = MAX(COALESCE(tries, 0), ?), attempted_at = MAX(attempted_at, ?) "
+                         "WHERE user_id = ? AND problem_slug = ? AND source = 'leetcode-tried'", (n, ts, uid, slug))
+        else:
+            conn.execute("""INSERT INTO attempts (user_id, problem_slug, solved, tries, source, attempted_at, applied)
+                            VALUES (?, ?, 0, ?, 'leetcode-tried', ?, 1)""", (uid, slug, n, ts))
+    # Solved since: the earlier give-up becomes part of that solve's tries instead.
+    conn.execute("""DELETE FROM attempts WHERE user_id = ? AND source = 'leetcode-tried' AND problem_slug IN
+                    (SELECT problem_slug FROM attempts WHERE user_id = ? AND solved = 1)""", (uid, uid))
+
+    histories = _fill_histories(conn, user, cookie) if cookie else None
+
     db.set_setting(conn, uid, "last_synced", str(int(time.time())))
     skill_model.recompute(conn, user)
-    msg = f"Fetched {len(recent)} recent solves ({new} new)."
+    msg = f"Fetched {len(recent)} recent solves ({new} new), {len(failed)} recent unsolved attempts."
     if imported is not None:
-        msg += f" Full solved list: {imported} problems."
+        msg += f" Full lists: {imported} solved, {tried_total} attempted but unsolved."
+    if histories:
+        msg += f" Read {histories[0]} submission histories ({histories[1]} left for later syncs)."
     print(msg)
 
 
@@ -160,4 +219,21 @@ def _import_full_solved_list(conn, user, cookie):
             SELECT ?, ?, 1, 'leetcode-full', ?, 0, 1
             WHERE NOT EXISTS (SELECT 1 FROM attempts WHERE user_id = ? AND problem_slug = ? AND solved = 1)
         """, (user["id"], slug, f"full:{user['id']}:{slug}", user["id"], slug))
+    return len(slugs)
+
+
+def _import_tried_list(conn, user, cookie):
+    """Every problem attempted but never solved: each counts as a give-up."""
+    try:
+        slugs = api.fetch_tried_list(cookie)
+    except Exception as exc:
+        print(f"  could not fetch your attempted-but-unsolved list ({exc})")
+        return None
+    for slug in slugs:
+        conn.execute("""
+            INSERT INTO attempts (user_id, problem_slug, solved, source, attempted_at, applied)
+            SELECT ?, ?, 0, 'leetcode-tried', 0, 1
+            WHERE NOT EXISTS (SELECT 1 FROM attempts WHERE user_id = ? AND problem_slug = ?
+                              AND (solved = 1 OR source = 'leetcode-tried'))
+        """, (user["id"], slug, user["id"], slug))
     return len(slugs)
