@@ -53,14 +53,29 @@ def init_user(username=None, cookie=None):
     return message
 
 
+USER_TABLES = ("subtopic_ratings", "attempts", "known_subtopics", "hidden_problems", "rating_history",
+               "settings", "history_fetched")
+
+
+def delete_user_data():
+    """Delete the account and everything stored for it: ratings, attempts, known
+    topics, hidden problems, history, saved keys/cookie. The shared problem
+    catalogue stays, so a new sign-up doesn't have to download it again."""
+    with db.connect() as conn:
+        user = db.get_user(conn)
+        for table in USER_TABLES:
+            conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user["id"],))
+        conn.execute("DELETE FROM users WHERE id = ?", (user["id"],))
+    return {"deleted": True, "message": "All your NextLeet data was deleted."}
+
+
 def _create_user(username):
     with db.connect() as conn:
         existing = conn.execute("SELECT * FROM users WHERE id = 1").fetchone()
         if existing:
             conn.execute("UPDATE users SET leetcode_username = ?, tag_counts = NULL, onboarded = 0 WHERE id = 1",
                          (username,))
-            for table in ("subtopic_ratings", "attempts", "known_subtopics", "hidden_problems", "rating_history",
-                          "settings", "history_fetched"):
+            for table in USER_TABLES:
                 conn.execute(f"DELETE FROM {table} WHERE user_id = 1")
             return f"Switched to '{username}'."
         conn.execute("INSERT INTO users (id, leetcode_username) VALUES (1, ?)", (username,))
@@ -219,6 +234,42 @@ def stats():
         return {"username": user["leetcode_username"], "overall": round(skill_model.overall_rating(rows, now)),
                 "subtopics": subs, "known_count": len(known), "history": history, "learned": learned,
                 "recent": recent, "tracked_solved": solved_total}
+
+
+def attempts():
+    """Every problem you have attempted (latest attempt per problem), with its
+    difficulty, rating, interview badges and the subtopics it trains."""
+    tax = catalog.taxonomy()
+    with db.connect() as conn:
+        user = db.get_user(conn)
+        catalog.ensure_mapping(conn)
+        rows = conn.execute("""
+            SELECT a.id, a.problem_slug AS slug, COALESCE(p.title, a.problem_slug) AS title,
+                   p.frontend_id, p.difficulty, p.rating, p.badges, a.solved, a.tries, a.used_hint,
+                   a.source, a.attempted_at
+            FROM attempts a LEFT JOIN problems p ON p.slug = a.problem_slug
+            WHERE a.user_id = ?
+            ORDER BY a.attempted_at DESC, a.id DESC
+        """, (user["id"],)).fetchall()
+        subs = {}
+        for slug, sid in conn.execute("""
+            SELECT ps.problem_slug, ps.subtopic_id FROM problem_subtopics ps
+            JOIN attempts a ON a.problem_slug = ps.problem_slug AND a.user_id = ?
+            WHERE ps.matched = 1""", (user["id"],)):
+            if sid in tax.by_id and tax.by_id[sid]["name"] not in subs.setdefault(slug, []):
+                subs[slug].append(tax.by_id[sid]["name"])
+    out, seen = [], set()
+    for r in rows:
+        if r["slug"] in seen:
+            continue
+        seen.add(r["slug"])
+        out.append({"id": r["id"], "slug": r["slug"], "title": r["title"], "number": r["frontend_id"],
+                    "difficulty": r["difficulty"], "rating": round(r["rating"]) if r["rating"] else None,
+                    "badges": json.loads(r["badges"] or "[]"), "solved": bool(r["solved"]),
+                    "tries": r["tries"], "used_hint": bool(r["used_hint"]), "source": r["source"],
+                    "attempted_at": r["attempted_at"], "subtopics": subs.get(r["slug"], []),
+                    "url": f"https://leetcode.com/problems/{r['slug']}/"})
+    return out
 
 
 def resolve_subtopic(text):

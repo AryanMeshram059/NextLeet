@@ -1,0 +1,297 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+/* NextLeet theme: docs/vercel.design.md mapped onto shadcn variables.
+   Ink is the only action colour; the mesh gradient appears at hero scale only. */
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+    --font-sans: "Geist Variable", Inter, system-ui, -apple-system, sans-serif;
+    --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+    --font-heading: var(--font-sans);
+
+    --color-sidebar-ring: var(--sidebar-ring);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar: var(--sidebar);
+    --color-chart-5: var(--chart-5);
+    --color-chart-4: var(--chart-4);
+    --color-chart-3: var(--chart-3);
+    --color-chart-2: var(--chart-2);
+    --color-chart-1: var(--chart-1);
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+
+    /* Extra DESIGN.md roles without a shadcn slot. */
+    --color-mute: var(--mute);
+    --color-hairline-strong: var(--hairline-strong);
+    --color-link: var(--link);
+    --color-warning: var(--warning);
+    --color-warning-soft: var(--warning-soft);
+    --color-leetcode: var(--leetcode);
+    --color-success-soft: var(--success-soft);
+    --color-success-foreground: var(--success-foreground);
+
+    /* DESIGN.md radius scale pinned to the classes base-nova uses (app surfaces stay squared). */
+    --radius-sm: 4px;    /* xs: accents */
+    --radius-md: 6px;    /* sm (--geist-radius): menu items */
+    --radius-lg: 6px;    /* sm: buttons, inputs, popovers */
+    --radius-xl: 8px;    /* md (--geist-marketing-radius): cards */
+    --radius-2xl: 12px;  /* lg: toasts, dialogs, large containers */
+    --radius-3xl: 16px;  /* xl */
+    --radius-4xl: 9999px; /* full: badges, ghost nav pills */
+}
+
+/* Stacked elevation (DESIGN.md Elevation levels). The inset hairline comes from each component's ring/border. */
+@theme {
+    --shadow-xs: 0 0 #0000;
+    --shadow-sm: 0px 1px 1px #00000005, 0px 2px 2px #0000000a;                                   /* L2 subtle drop */
+    --shadow-md: 0px 2px 2px #0000000a, 0px 8px 8px -8px #0000000a;                              /* L3 soft stack */
+    --shadow-lg: 0px 2px 2px #0000000a, 0px 8px 16px -4px #0000000a;                             /* L4 float stack */
+    --shadow-xl: 0px 1px 1px #00000005, 0px 8px 16px -4px #0000000a, 0px 24px 32px -8px #0000000f; /* L5 modal */
+}
+
+:root {
+    --background: #fafafa;          /* canvas-soft: page body */
+    --foreground: #171717;          /* ink */
+    --card: #ffffff;                /* canvas: cards */
+    --card-foreground: #171717;
+    --popover: #ffffff;
+    --popover-foreground: #171717;
+    --primary: #171717;             /* the single ink CTA */
+    --primary-foreground: #ffffff;
+    --secondary: #f5f5f5;           /* canvas-soft-2 */
+    --secondary-foreground: #171717;
+    --muted: #f5f5f5;
+    --muted-foreground: #4d4d4d;    /* body */
+    --accent: #f5f5f5;              /* hover wash (Known Gaps) */
+    --accent-foreground: #171717;
+    --destructive: #ee0000;
+    --border: #ebebeb;              /* hairline */
+    --input: #ebebeb;
+    --ring: #0070f3;                /* focus: link blue (spec leaves it open) */
+    --chart-1: #171717;             /* data marks stay ink */
+    --chart-2: #007cf0;
+    --chart-3: #7928ca;
+    --chart-4: #ff0080;
+    --chart-5: #f9cb28;
+    --radius: 6px;
+    --sidebar: #fafafa;
+    --sidebar-foreground: #171717;
+    --sidebar-primary: #171717;
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #f0f0f0;
+    --sidebar-accent-foreground: #171717;
+    --sidebar-border: #ebebeb;
+    --sidebar-ring: #0070f3;
+
+    --mute: #888888;
+    --hairline-strong: #a1a1a1;
+    --link: #0070f3;
+    --warning: #ab570a;
+    --warning-soft: #ffefcf;
+    --leetcode: #c27c0e;          /* LeetCode yellow, darkened for contrast on white */
+    --success-soft: #dcfce7;
+    --success-foreground: #166534;
+    /* Neon label colours (deeper in light mode so text stays readable). */
+    --neon-cyan: #0891b2;
+    --neon-pink: #db2777;
+    --neon-lime: #4d7c0f;
+    --neon-yellow: #b45309;
+    --neon-violet: #7c3aed;
+}
+
+/* Derived dark mode: the spec is light-only, so this follows Vercel's dark product surfaces. */
+.dark {
+    --background: #000000;
+    --foreground: #ededed;
+    --card: #0a0a0a;
+    --card-foreground: #ededed;
+    --popover: #0a0a0a;
+    --popover-foreground: #ededed;
+    --primary: #ededed;
+    --primary-foreground: #0a0a0a;
+    --secondary: #1a1a1a;
+    --secondary-foreground: #ededed;
+    --muted: #1a1a1a;
+    --muted-foreground: #a1a1a1;
+    --accent: #1f1f1f;
+    --accent-foreground: #ededed;
+    --destructive: #ff6166;
+    --border: #2e2e2e;
+    --input: #2e2e2e;
+    --ring: #3291ff;
+    --chart-1: #ededed;
+    --chart-2: #3291ff;
+    --chart-3: #8e4ec6;
+    --chart-4: #ff0080;
+    --chart-5: #f9cb28;
+    --sidebar: #171717;
+    --sidebar-foreground: #ededed;
+    --sidebar-primary: #ededed;
+    --sidebar-primary-foreground: #0a0a0a;
+    --sidebar-accent: #262626;
+    --sidebar-accent-foreground: #ededed;
+    --sidebar-border: #2e2e2e;
+    --sidebar-ring: #3291ff;
+
+    --mute: #8f8f8f;
+    --hairline-strong: #454545;
+    --link: #3291ff;
+    --warning: #f5a623;
+    --warning-soft: #2b1e05;
+    --leetcode: #ffa116;          /* LeetCode yellow */
+    --success-soft: #0f2e1a;
+    --success-foreground: #4ade80;
+    --neon-cyan: #22d3ee;
+    --neon-pink: #ff2bd6;
+    --neon-lime: #a3ff12;
+    --neon-yellow: #ffe600;
+    --neon-violet: #b388ff;
+}
+
+/* Type scale (DESIGN.md typography tokens). Display tops out at weight 600, tracking in em. */
+@utility type-display-xl {
+    font-size: clamp(32px, 2.5vw + 16px, 48px);
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: -0.05em;
+}
+@utility type-display-lg {
+    font-size: clamp(26px, 1.2vw + 18px, 32px);
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.04em;
+}
+@utility type-display-md {
+    font-size: 24px;
+    font-weight: 600;
+    line-height: 32px;
+    letter-spacing: -0.04em;
+}
+@utility type-display-sm {
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 28px;
+    letter-spacing: -0.03em;
+}
+@utility type-body-lg {
+    font-size: 18px;
+    font-weight: 400;
+    line-height: 28px;
+}
+@utility type-body-sm {
+    font-size: 14px;
+    line-height: 20px;
+    letter-spacing: -0.02em;
+}
+@utility type-caption {
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 16px;
+}
+/* Mono eyebrow: the only place uppercase is allowed. */
+@utility type-caption-mono {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 16px;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+}
+@utility type-code {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 20px;
+}
+
+/* A glowing "neon sign" label. Set --neon to the colour. */
+@utility neon-chip {
+    color: var(--neon);
+    border: 1px solid color-mix(in oklab, var(--neon) 65%, transparent);
+    background: color-mix(in oklab, var(--neon) 8%, transparent);
+    box-shadow:
+        0 0 10px color-mix(in oklab, var(--neon) 40%, transparent),
+        inset 0 0 8px color-mix(in oklab, var(--neon) 20%, transparent);
+    text-shadow: 0 0 8px color-mix(in oklab, var(--neon) 70%, transparent);
+}
+
+/* The brand mesh gradient (Develop → Preview → Ship), one unified object, hero scale only. */
+@utility mesh-gradient {
+    background:
+        radial-gradient(40% 55% at 18% 40%, #007cf0 0%, transparent 70%),
+        radial-gradient(35% 50% at 34% 62%, #00dfd8 0%, transparent 70%),
+        radial-gradient(38% 55% at 52% 35%, #7928ca 0%, transparent 70%),
+        radial-gradient(35% 50% at 66% 60%, #ff0080 0%, transparent 70%),
+        radial-gradient(35% 50% at 82% 38%, #ff4d4d 0%, transparent 70%),
+        radial-gradient(32% 48% at 90% 64%, #f9cb28 0%, transparent 70%);
+    filter: blur(60px) saturate(1.1);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    overflow-x: hidden; /* nothing should ever scroll sideways */
+  }
+  html {
+    @apply font-sans;
+  }
+  /* Minimal scrollbars: thin, and invisible until the element is scrolling
+     (lib/scrollbars.ts adds .is-scrolling for a moment). */
+  * {
+    scrollbar-width: thin !important;
+    scrollbar-color: transparent transparent !important;
+  }
+  .is-scrolling {
+    scrollbar-color: color-mix(in oklab, var(--foreground) 28%, transparent) transparent !important;
+  }
+  /* Strips that scroll sideways without any visible scrollbar. */
+  .no-scrollbar {
+    scrollbar-width: none !important;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  /* shadcn ScrollArea draws its own scrollbar: keep the native one hidden there. */
+  [data-slot="scroll-area-viewport"] {
+    scrollbar-width: none !important;
+  }
+  ::selection {
+    background: #171717;
+    color: #f2f2f2;
+  }
+  .dark ::selection {
+    background: #ededed;
+    color: #0a0a0a;
+  }
+  code, kbd {
+    @apply font-mono;
+  }
+}

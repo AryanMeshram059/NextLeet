@@ -8,14 +8,19 @@ from typing import List, Optional
 import requests
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import ai_coach
 import db
 import service
 
-app = FastAPI(title="LeetCode Coach")
+app = FastAPI(title="NextLeet")
 STATIC = Path(__file__).parent / "static"
+# The React frontend (cd frontend && npm run build). Falls back to the old page if not built.
+DIST = Path(__file__).parent / "frontend" / "dist"
+if (DIST / "index.html").exists():
+    app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
 
 
 def _run(fn, *args, **kwargs):
@@ -70,7 +75,8 @@ class KeyBody(BaseModel):
 
 @app.get("/")
 def index():
-    return FileResponse(STATIC / "index.html")
+    page = DIST / "index.html"
+    return FileResponse(page if page.exists() else STATIC / "index.html")
 
 
 @app.get("/api/status")
@@ -119,6 +125,11 @@ def stats():
     return _run(service.stats)
 
 
+@app.get("/api/attempts")
+def attempts():
+    return _run(service.attempts)
+
+
 @app.get("/api/recommend")
 def recommend(subtopic: Optional[str] = None, n: int = 8):
     overall, picks = _run(service.recommend, subtopic or None, n)
@@ -150,6 +161,11 @@ def mark(body: MarkBody):
 @app.get("/api/coach")
 def coach(q: str = "", n: int = 6):
     return _run(service.coach_explain, q, n)
+
+
+@app.delete("/api/user")
+def delete_user():
+    return _run(service.delete_user_data)
 
 
 @app.post("/api/settings/openrouter")

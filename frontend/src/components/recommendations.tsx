@@ -1,0 +1,386 @@
+import * as React from "react"
+import {
+  CheckIcon,
+  EyeOffIcon,
+  HistoryIcon,
+  RefreshCwIcon,
+  SearchXIcon,
+  FlameIcon,
+} from "lucide-react"
+import { toast } from "sonner"
+
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible"
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty"
+import { Item, ItemActions, ItemGroup } from "@/components/ui/item"
+import { Skeleton } from "@/components/ui/skeleton"
+import { api, errorMessage, type Pick, type Stats } from "@/lib/api"
+import { useAppState } from "@/lib/app-state"
+import { understoodLine } from "@/lib/format"
+import { href } from "@/lib/router"
+import { cn } from "@/lib/utils"
+
+// A short case for why this problem was picked: the recommender's reason
+// (or the AI's), plus one line on how it fits the user's level.
+function whyRecommended(p: Pick, stats: Stats | null): string[] {
+  const lines: string[] = [p.why || p.reason]
+  const overall = stats?.overall
+  if (overall) {
+    const diff = p.rating - overall
+    const fit =
+      diff > 250
+        ? "a real stretch"
+        : diff > 60
+          ? "a step above your level"
+          : diff > -100
+            ? "right at your level"
+            : "a quick confidence builder"
+    lines.push(`Rated ${p.rating}, ${fit}.`)
+  }
+  return lines
+}
+
+function timeGreeting() {
+  const h = new Date().getHours()
+  if (h < 5) return "Up late"
+  if (h < 12) return "Good morning"
+  if (h < 17) return "Good afternoon"
+  return "Good evening"
+}
+
+// Gap between cards (ItemGroup gap-2) and where the focused card sits in the stage.
+const GAP = 8
+const ANCHOR = 0.1 // fraction of the stage height
+
+export function Recommendations() {
+  const { recs, loadRecs, status } = useAppState()
+
+  const [focused, setFocused] = React.useState<string | null>(null)
+  const stageRef = React.useRef<HTMLDivElement>(null)
+  const listRef = React.useRef<HTMLDivElement>(null)
+  const [stageH, setStageH] = React.useState(0)
+  const [step, setStep] = React.useState(56)
+  const [focusH, setFocusH] = React.useState(240)
+
+  // The card in focus is expanded; it defaults to the top pick.
+  const focusSlug =
+    focused && recs.picks.some((p) => p.slug === focused) ? focused : recs.picks[0]?.slug
+  const focusIndex = Math.max(0, recs.picks.findIndex((p) => p.slug === focusSlug))
+  const filtered = !!recs.query || recs.source === "coach"
+
+  // Stage height (for the anchor line) and the height of a collapsed card (one step).
+  React.useLayoutEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const measure = () => {
+      setStageH(stage.clientHeight)
+      const compact = listRef.current?.querySelector<HTMLElement>('[data-slug][data-focused="false"]')
+      if (compact) setStep(compact.offsetHeight + GAP)
+      const focusedEl = listRef.current?.querySelector<HTMLElement>('[data-slug][data-focused="true"]')
+      if (focusedEl) setFocusH(focusedEl.offsetHeight)
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(stage)
+    if (listRef.current) ro.observe(listRef.current)
+    return () => ro.disconnect()
+  }, [recs.picks, recs.loading, focusSlug])
+
+  // Fade/blur zones: the top one ends just above the focused card, the bottom one
+  // starts just below it, so the focused card is never blurred.
+  const topEnd = Math.max(0, stageH * ANCHOR - 6)
+  const bottomStart = Math.min(Math.max(stageH * ANCHOR + focusH + 16, stageH * 0.6), stageH - 24)
+
+  // The list slides so the focused card's top always lands on the same line.
+  const offset = Math.round(stageH * ANCHOR - focusIndex * step)
+
+  // Every scroll gesture over the stage moves the focus one question up or down.
+  // Every scroll gesture over the stage moves the focus one question up or down,
+  // with a heavy feel: a fair amount of scroll per step and a slow glide.
+  const wheel = React.useRef({ acc: 0, lockedUntil: 0 })
+  const latest = React.useRef({ index: focusIndex, picks: recs.picks })
+  React.useEffect(() => {
+    latest.current = { index: focusIndex, picks: recs.picks }
+  })
+  React.useEffect(() => {
+    const el = stageRef.current
+    if (!el) return
+    function onWheel(e: WheelEvent) {
+      e.preventDefault()
+      const st = wheel.current
+      const { index, picks } = latest.current
+      const now = performance.now()
+      if (now < st.lockedUntil) return
+      st.acc += e.deltaY
+      if (Math.abs(st.acc) < 90) return
+      const next = index + Math.sign(st.acc)
+      st.acc = 0
+      if (next < 0 || next >= picks.length) return
+      st.lockedUntil = now + 650
+      setFocused(picks[next].slug)
+    }
+    el.addEventListener("wheel", onWheel, { passive: false })
+    return () => el.removeEventListener("wheel", onWheel)
+  }, [])
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="mx-auto flex w-full max-w-3xl items-start justify-between gap-6 px-4 pt-8 md:px-8">
+        <div className="flex min-w-0 flex-col gap-3">
+          {/* Two-line greeting: time of day, then the name. */}
+          <h1 className="type-display-lg flex flex-col">
+            <span>{timeGreeting()},</span>
+            {status?.username && <span className="truncate text-muted-foreground">{status.username}.</span>}
+          </h1>
+          {filtered && (
+            <div className="flex flex-col items-start gap-2">
+              <p className="type-body-sm text-muted-foreground">
+                {recs.source === "coach"
+                  ? "Ordered and explained by the AI coach."
+                  : recs.understood
+                    ? `For “${recs.query}”: ${understoodLine(recs.understood)}`
+                    : null}
+              </p>
+              <Button variant="outline" size="sm" onClick={() => loadRecs()} disabled={recs.loading}>
+                <RefreshCwIcon data-icon="inline-start" />
+                Reset
+              </Button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {recs.error && (
+        <Alert variant="destructive" className="mx-auto mt-6 w-[calc(100%-2rem)] max-w-3xl">
+          <AlertTitle>Couldn't load recommendations</AlertTitle>
+          <AlertDescription>{recs.error}</AlertDescription>
+        </Alert>
+      )}
+
+      {/* The stage: cards slide up and down; the top and bottom fade and blur away. */}
+      <div
+        ref={stageRef}
+        className="relative min-h-0 flex-1 overflow-hidden"
+        style={{
+          maskImage: `linear-gradient(to bottom, transparent ${Math.max(0, topEnd - 66)}px, black ${topEnd}px, black ${bottomStart}px, transparent 100%)`,
+        }}
+      >
+        {recs.loading ? (
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-4 md:px-8" style={{ paddingTop: stageH * ANCHOR }}>
+            <Skeleton className="h-44 rounded-xl" />
+            {Array.from({ length: 4 }).map((_, i) => (
+              <Skeleton key={i} className="h-12 rounded-xl" />
+            ))}
+          </div>
+        ) : recs.picks.length === 0 && !recs.error ? (
+          <div className="mx-auto w-full max-w-3xl px-4 md:px-8" style={{ paddingTop: stageH * ANCHOR }}>
+            <Empty className="border">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <SearchXIcon />
+                </EmptyMedia>
+                <EmptyTitle>No matching problems</EmptyTitle>
+                <EmptyDescription>
+                  Mark more topics as learned, or ask for another subtopic in the coach box.
+                </EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent>
+                <Button variant="outline" size="sm" render={<a href={href("topics")} />} nativeButton={false}>
+                  Edit my topics
+                </Button>
+              </EmptyContent>
+            </Empty>
+          </div>
+        ) : (
+          <div
+            ref={listRef}
+            className="mx-auto w-full max-w-3xl px-4 transition-transform duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] md:px-8"
+            style={{ transform: `translateY(${offset}px)` }}
+          >
+            <ItemGroup className="gap-2">
+              {recs.picks.map((p, i) => (
+                <PickRow
+                  key={p.slug}
+                  pick={p}
+                  index={i}
+                  open={p.slug === focusSlug}
+                  onFocus={() => setFocused(p.slug)}
+                />
+              ))}
+            </ItemGroup>
+          </div>
+        )}
+        {/* Soft blur over the bottom edge so cards dissolve as they leave. */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 backdrop-blur-[3px] mask-[linear-gradient(to_top,black_40%,transparent)]"
+          style={{ height: Math.max(0, stageH - bottomStart) }}
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 backdrop-blur-[3px] mask-[linear-gradient(to_bottom,black_60%,transparent)]"
+          style={{ height: Math.max(0, stageH * ANCHOR - 6) }}
+        />
+      </div>
+    </div>
+  )
+}
+
+function PickRow({
+  pick: p,
+  index,
+  open,
+  onFocus,
+}: {
+  pick: Pick
+  index: number
+  open: boolean
+  onFocus: () => void
+}) {
+  const { recs, setRecs, refreshData, stats } = useAppState()
+  const [busy, setBusy] = React.useState<"solved" | "hide" | null>(null)
+  const isRevision = p.kind === "revision" || p.kind === "revisit"
+  // "Hot topic": a classic that shows up on several interview lists.
+  const hot = p.badges.length >= 2
+
+  async function mark(action: "solved" | "hide") {
+    setBusy(action)
+    try {
+      const r = await api.mark(p.slug, action)
+      setRecs({ picks: recs.picks.filter((x) => x.slug !== p.slug) })
+      toast.success(
+        action === "solved"
+          ? `${r.title}: marked solved, it won't be suggested again.`
+          : `${r.title}: hidden. It won't be suggested again.`
+      )
+      if (action === "solved") refreshData()
+    } catch (e) {
+      toast.error(errorMessage(e))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <Collapsible
+      data-slug={p.slug}
+      data-focused={open}
+      open={open}
+      className="animate-in fade-in slide-in-from-bottom-3 fill-mode-both duration-500 ease-out"
+      style={{ animationDelay: `${index * 60}ms` }}
+    >
+      <Item
+        variant={isRevision ? "muted" : "outline"}
+        className={cn(
+          "transition-[box-shadow,background-color,padding] duration-300",
+          "rounded-2xl",
+          isRevision && "border-dashed border-border",
+          open ? "px-5 py-4 shadow-lg" : "cursor-pointer hover:bg-accent/50"
+        )}
+        onClick={open ? undefined : onFocus}
+      >
+        {/* Title: the LeetCode link. Clicking elsewhere on a card brings it into focus. */}
+        <div className="flex w-full min-w-0 items-baseline gap-3">
+          <a
+            href={p.url}
+            target="_blank"
+            rel="noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className={cn(
+              "min-w-0 truncate underline-offset-4 transition-[font-size,color] duration-300 hover:underline",
+              open
+                ? "text-xl font-semibold tracking-[-0.03em] text-leetcode"
+                : "text-sm font-medium text-foreground"
+            )}
+          >
+            {p.title}
+          </a>
+          <span className="ml-auto shrink-0 font-mono text-xs text-mute">#{p.id}</span>
+        </div>
+
+        <CollapsibleContent className="h-(--collapsible-panel-height) w-full overflow-hidden transition-[height,opacity] duration-300 ease-out data-ending-style:h-0 data-ending-style:opacity-0 data-starting-style:h-0 data-starting-style:opacity-0">
+          <div className="flex flex-col gap-3 pt-2">
+            <p className="font-mono text-xs tracking-wide text-muted-foreground">
+              <span className="text-foreground">{p.difficulty.toUpperCase()}</span> · RATING {p.rating}
+            </p>
+            <div className="flex flex-col gap-2 text-[15px] leading-6">
+              {whyRecommended(p, stats).map((line, i) => (
+                <p key={i} className={i === 0 ? "text-foreground" : "text-muted-foreground"}>
+                  {line}
+                </p>
+              ))}
+            </div>
+            {p.focus && (
+              <p className="text-sm text-muted-foreground">
+                <span className="font-medium text-foreground">Focus: </span>
+                {p.focus}
+              </p>
+            )}
+            {(hot || isRevision) && (
+              <div className="flex flex-wrap gap-1.5">
+                {hot && (
+                  <Badge variant="success">
+                    <FlameIcon data-icon="inline-start" />
+                    Hot topic
+                  </Badge>
+                )}
+                {isRevision && (
+                  <Badge variant="outline">
+                    <HistoryIcon data-icon="inline-start" />
+                    {p.kind === "revisit" ? "Revisit" : "Revision"}
+                  </Badge>
+                )}
+              </div>
+            )}
+            <ItemActions className="flex-wrap">
+              {p.kind !== "revisit" && (
+                <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => mark("solved")}>
+                  <CheckIcon data-icon="inline-start" />
+                  Already solved
+                </Button>
+              )}
+              <AlertDialog>
+                <AlertDialogTrigger render={<Button size="sm" variant="ghost" disabled={busy !== null} />}>
+                  <EyeOffIcon data-icon="inline-start" />
+                  Not interested
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Hide “{p.title}”?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      NextLeet won't suggest this problem again. There's no screen to undo this yet.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => mark("hide")}>Hide problem</AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            </ItemActions>
+          </div>
+        </CollapsibleContent>
+      </Item>
+    </Collapsible>
+  )
+}
