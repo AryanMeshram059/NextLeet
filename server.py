@@ -69,6 +69,11 @@ class MarkBody(BaseModel):
     action: str
 
 
+class ResolveBody(BaseModel):
+    problem: str
+    outcome: str   # "solved" or "gave_up"
+
+
 class KeyBody(BaseModel):
     value: str = ""
 
@@ -156,6 +161,11 @@ def log(body: LogBody):
 @app.post("/api/mark")
 def mark(body: MarkBody):
     return _run(service.mark_problem, body.problem, body.action)
+
+
+@app.post("/api/resolve")
+def resolve(body: ResolveBody):
+    return _run(service.resolve_problem, body.problem, body.outcome)
 
 
 @app.get("/api/coach")

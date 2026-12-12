@@ -13,7 +13,8 @@ export default defineConfig({
   },
   server: {
     // During development the FastAPI server (python main.py serve) answers /api.
-    proxy: { "/api": "http://127.0.0.1:8000" },
+    // API_PORT picks another backend port (e.g. when 8000 is taken).
+    proxy: { "/api": `http://127.0.0.1:${process.env.API_PORT ?? 8000}` },
   },
   build: {
     // FastAPI serves this folder (see server.py).

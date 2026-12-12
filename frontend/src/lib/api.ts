@@ -209,6 +209,14 @@ export const api = {
       hint,
       failed,
     }),
+  resolve: (problem: string, outcome: "solved" | "gave_up") =>
+    post<{
+      title: string
+      outcome: string
+      found_on_leetcode: boolean
+      tries: number | null
+      changes: RatingChange[]
+    }>("/api/resolve", { problem, outcome }),
   mark: (problem: string, action: "solved" | "hide") =>
     post<{ title: string; action: string }>("/api/mark", { problem, action }),
   hint: (attemptId: number, used: boolean) =>
