@@ -133,11 +133,27 @@ def _fill_histories(conn, user, cookie):
     return len(results), remaining
 
 
-def sync_user(conn, user):
+FULL_LIST_EVERY = 6 * 3600   # re-download the full solved / attempted lists at most this often
+
+
+def sync_user(conn, user, full=False):
     """Fetch your profile, recent solves and failures (with tries), and, with a
-    cookie, your full solved and attempted lists with exact tries."""
+    cookie, your full solved and attempted lists with exact tries.
+
+    Speed: the independent requests run in parallel, and the two full lists (the
+    slow part, ~7 s) are only re-downloaded every FULL_LIST_EVERY seconds or when
+    `full` is set. In between, the recent-solves feed catches anything new."""
     uid = user["id"]
-    profile = api.fetch_user_profile(user["leetcode_username"])
+    name = user["leetcode_username"]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        profile_job = pool.submit(api.fetch_user_profile, name)
+        recent_job = pool.submit(api.fetch_recent_accepted, name)
+        window_job = pool.submit(api.fetch_recent_submissions, name)
+        cookie = _check_cookie(conn, user)   # in this thread: it writes to the database
+        profile = profile_job.result()
+        recent = recent_job.result()
+        submissions = window_job.result()
+
     counts = {}
     for level in ("fundamental", "intermediate", "advanced"):
         for t in profile["tagProblemCounts"][level]:
@@ -146,14 +162,21 @@ def sync_user(conn, user):
     db.set_setting(conn, uid, "profile", json.dumps(profile["profile"]))
     user = db.get_user(conn)
 
-    cookie = _check_cookie(conn, user)
     imported = tried_total = None
-    if cookie:
-        imported = _import_full_solved_list(conn, user, cookie)
-        tried_total = _import_tried_list(conn, user, cookie)
+    last_full = int(db.get_setting(conn, uid, "last_full_import") or 0)
+    if cookie and (full or time.time() - last_full > FULL_LIST_EVERY):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            solved_job = pool.submit(_safe, api.fetch_full_solved_list, cookie, "your full solved list")
+            tried_job = pool.submit(_safe, api.fetch_tried_list, cookie, "your attempted-but-unsolved list")
+            solved_slugs, tried_slugs = solved_job.result(), tried_job.result()
+        if solved_slugs is not None:
+            imported = _store_full_solved_list(conn, user, solved_slugs)
+        if tried_slugs is not None:
+            tried_total = _store_tried_list(conn, user, tried_slugs)
+        if solved_slugs is not None and tried_slugs is not None:
+            db.set_setting(conn, uid, "last_full_import", str(int(time.time())))
 
-    recent = api.fetch_recent_accepted(user["leetcode_username"])
-    tries, failed = _read_window(api.fetch_recent_submissions(user["leetcode_username"]))
+    tries, failed = _read_window(submissions)
     new = 0
     for sub in recent:
         slug, t = sub["titleSlug"], tries.get(sub["titleSlug"])
@@ -207,12 +230,15 @@ def _check_cookie(conn, user):
     return cookie if ok else None
 
 
-def _import_full_solved_list(conn, user, cookie):
+def _safe(fetch, cookie, what):
     try:
-        slugs = api.fetch_full_solved_list(cookie)
+        return fetch(cookie)
     except Exception as exc:
-        print(f"  could not fetch your full solved list ({exc})")
+        print(f"  could not fetch {what} ({exc})")
         return None
+
+
+def _store_full_solved_list(conn, user, slugs):
     for slug in slugs:
         conn.execute("""
             INSERT INTO attempts (user_id, problem_slug, solved, source, submission_id, attempted_at, applied)
@@ -222,13 +248,8 @@ def _import_full_solved_list(conn, user, cookie):
     return len(slugs)
 
 
-def _import_tried_list(conn, user, cookie):
+def _store_tried_list(conn, user, slugs):
     """Every problem attempted but never solved: each counts as a give-up."""
-    try:
-        slugs = api.fetch_tried_list(cookie)
-    except Exception as exc:
-        print(f"  could not fetch your attempted-but-unsolved list ({exc})")
-        return None
     for slug in slugs:
         conn.execute("""
             INSERT INTO attempts (user_id, problem_slug, solved, source, attempted_at, applied)

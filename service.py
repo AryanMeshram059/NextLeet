@@ -82,11 +82,13 @@ def _create_user(username):
         return f"Created profile for '{username}'."
 
 
-def sync(refresh=False):
+def sync(refresh=False, full=False):
+    """refresh: re-download every problem too. full: re-download your full solved
+    and attempted lists now (otherwise at most every few hours)."""
     with db.connect() as conn:
         user = db.get_user(conn)
         collector.sync_problems(conn, force=refresh)
-        collector.sync_user(conn, user)
+        collector.sync_user(conn, user, full=full or refresh)
         _snapshot(conn, user["id"])
 
 
@@ -432,6 +434,63 @@ def mark_problem(problem, action):
         return {"title": p["title"], "action": action}
 
 
+def resolve_problem(problem, outcome):
+    """A recommendation was solved or given up on (from the question list).
+
+    Reads your last ~20 LeetCode submissions (a quick sync) so a real attempt is
+    recorded with its exact tries and time. If LeetCode has nothing for it (you
+    didn't submit there), it's recorded by hand instead: 'solved' as already
+    solved, 'gave_up' as a give-up (skipped for 14 days, then offered as a retry).
+    Returns the rating changes for the problem's subtopics."""
+    if outcome not in ("solved", "gave_up"):
+        raise ValueError("Outcome must be 'solved' or 'gave_up'.")
+    with db.connect() as conn:
+        user = db.get_user(conn)
+        p = _find_problem(conn, problem)
+        uid, slug = user["id"], p["slug"]
+        before = {r["subtopic_id"]: r["rating"] for r in conn.execute(
+            "SELECT subtopic_id, rating FROM subtopic_ratings WHERE user_id = ?", (uid,))}
+
+        collector.sync_user(conn, user)   # quick: recent submissions, no full lists
+        now = int(time.time())
+        if outcome == "solved":
+            row = conn.execute("""SELECT tries FROM attempts WHERE user_id = ? AND problem_slug = ? AND solved = 1
+                                  AND source = 'leetcode' ORDER BY attempted_at DESC LIMIT 1""", (uid, slug)).fetchone()
+            found = row is not None
+            tries = row["tries"] if row else None
+            if not found:
+                conn.execute("""INSERT INTO attempts (user_id, problem_slug, solved, source, attempted_at, applied)
+                                SELECT ?, ?, 1, 'marked', ?, 1
+                                WHERE NOT EXISTS (SELECT 1 FROM attempts WHERE user_id = ? AND problem_slug = ? AND solved = 1)""",
+                             (uid, slug, now, uid, slug))
+        else:
+            row = conn.execute("""SELECT tries FROM attempts WHERE user_id = ? AND problem_slug = ? AND solved = 0
+                                  AND source = 'leetcode-tried' AND attempted_at > ?""", (uid, slug, now - 7 * 86400)).fetchone()
+            found = row is not None
+            tries = row["tries"] if row else None
+            if not found:
+                conn.execute("""INSERT INTO attempts (user_id, problem_slug, solved, tries, used_hint, source, attempted_at, applied)
+                                VALUES (?, ?, 0, NULL, 0, 'manual', ?, 1)""", (uid, slug, now))
+        changes = _diff_since(conn, user, slug, before)
+        return {"title": p["title"], "outcome": outcome, "found_on_leetcode": found, "tries": tries,
+                "changes": changes}
+
+
+def _diff_since(conn, user, slug, before):
+    """Recompute ratings and report how the problem's subtopics moved since `before`."""
+    skill_model.recompute(conn, user)
+    tax = catalog.taxonomy()
+    changes = []
+    for sid in skill_model.trained_subtopics(conn, slug):
+        r = conn.execute("SELECT rating FROM subtopic_ratings WHERE user_id = ? AND subtopic_id = ?",
+                         (user["id"], sid)).fetchone()
+        if r and sid in before:
+            changes.append({"topic": tax.by_id[sid]["name"] if sid in tax.by_id else sid,
+                            "before": round(before[sid]), "after": round(r["rating"])})
+    _snapshot(conn, user["id"])
+    return changes
+
+
 # ---------- settings ----------
 
 def set_openrouter_key(key):
@@ -462,7 +521,7 @@ def set_leetcode_cookie(cookie):
             raise ValueError(f"That cookie belongs to '{owner}', not '{user['leetcode_username']}'.")
         db.set_setting(conn, user["id"], "leetcode_session", cookie)
         db.set_setting(conn, user["id"], "cookie_expired", None)
-    sync()   # import your full solved list right away
+    sync(full=True)   # import your full solved list right away
     return {"saved": True, "message": "Cookie saved; your full solved list was imported."}
 
 

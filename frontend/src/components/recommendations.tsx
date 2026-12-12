@@ -2,6 +2,7 @@ import * as React from "react"
 import {
   CheckIcon,
   EyeOffIcon,
+  FlagIcon,
   HistoryIcon,
   RefreshCwIcon,
   SearchXIcon,
@@ -9,17 +10,6 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@/components/ui/alert-dialog"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -36,7 +26,7 @@ import { Item, ItemActions, ItemGroup } from "@/components/ui/item"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api, errorMessage, type Pick, type Stats } from "@/lib/api"
 import { useAppState } from "@/lib/app-state"
-import { understoodLine } from "@/lib/format"
+import { formatChange, understoodLine } from "@/lib/format"
 import { href } from "@/lib/router"
 import { cn } from "@/lib/utils"
 
@@ -59,6 +49,8 @@ function whyRecommended(p: Pick, stats: Stats | null): string[] {
   }
   return lines
 }
+
+type Action = "solved" | "gave_up" | "hide"
 
 function timeGreeting() {
   const h = new Date().getHours()
@@ -87,6 +79,57 @@ export function Recommendations() {
     focused && recs.picks.some((p) => p.slug === focused) ? focused : recs.picks[0]?.slug
   const focusIndex = Math.max(0, recs.picks.findIndex((p) => p.slug === focusSlug))
   const filtered = !!recs.query || recs.source === "coach"
+  const { setRecs, refreshData } = useAppState()
+
+  // Latest recs for async handlers (state updates land between awaits).
+  const recsRef = React.useRef(recs)
+  React.useEffect(() => {
+    recsRef.current = recs
+  })
+
+  // Solved / Gave up / Not interested: the card leaves at once, the outcome is
+  // recorded (Solved/Gave up read your recent LeetCode submissions first), then
+  // the next best pick is added at the bottom of the list.
+  async function act(p: Pick, action: Action) {
+    const list = recsRef.current.picks
+    const idx = list.findIndex((x) => x.slug === p.slug)
+    const rest = list.filter((x) => x.slug !== p.slug)
+    recsRef.current = { ...recsRef.current, picks: rest }
+    setRecs({ picks: rest })
+    setFocused(rest[Math.min(idx, rest.length - 1)]?.slug ?? null)
+
+    try {
+      if (action === "hide") {
+        await api.mark(p.slug, "hide")
+        toast(`${p.title} won't be suggested again.`)
+      } else {
+        const r = await api.resolve(p.slug, action)
+        const how = r.found_on_leetcode
+          ? `found on LeetCode${r.tries ? `, ${r.tries} ${r.tries === 1 ? "try" : "tries"}` : ""}`
+          : "recorded"
+        toast.success(`${r.title}: ${action === "solved" ? "solved" : "gave up"} (${how}).`, {
+          description: r.changes.map(formatChange).join("\n") || undefined,
+        })
+        refreshData()
+      }
+    } catch (e) {
+      toast.error(errorMessage(e))
+    }
+
+    try {
+      const current = recsRef.current.picks
+      const r = await api.ask(recsRef.current.query, current.length + 1)
+      const shown = new Set([...current.map((x) => x.slug), p.slug])
+      const extra = r.picks.find((x) => !shown.has(x.slug))
+      if (extra) {
+        const next = [...recsRef.current.picks, extra]
+        recsRef.current = { ...recsRef.current, picks: next }
+        setRecs({ picks: next })
+      }
+    } catch {
+      // No replacement this time; the list is just one shorter.
+    }
+  }
 
   // Stage height (for the anchor line) and the height of a collapsed card (one step).
   React.useLayoutEffect(() => {
@@ -225,6 +268,7 @@ export function Recommendations() {
                   index={i}
                   open={p.slug === focusSlug}
                   onFocus={() => setFocused(p.slug)}
+                  onAction={(action) => act(p, action)}
                 />
               ))}
             </ItemGroup>
@@ -251,35 +295,18 @@ function PickRow({
   index,
   open,
   onFocus,
+  onAction,
 }: {
   pick: Pick
   index: number
   open: boolean
   onFocus: () => void
+  onAction: (action: Action) => void
 }) {
-  const { recs, setRecs, refreshData, stats } = useAppState()
-  const [busy, setBusy] = React.useState<"solved" | "hide" | null>(null)
+  const { stats } = useAppState()
   const isRevision = p.kind === "revision" || p.kind === "revisit"
   // "Hot topic": a classic that shows up on several interview lists.
   const hot = p.badges.length >= 2
-
-  async function mark(action: "solved" | "hide") {
-    setBusy(action)
-    try {
-      const r = await api.mark(p.slug, action)
-      setRecs({ picks: recs.picks.filter((x) => x.slug !== p.slug) })
-      toast.success(
-        action === "solved"
-          ? `${r.title}: marked solved, it won't be suggested again.`
-          : `${r.title}: hidden. It won't be suggested again.`
-      )
-      if (action === "solved") refreshData()
-    } catch (e) {
-      toast.error(errorMessage(e))
-    } finally {
-      setBusy(null)
-    }
-  }
 
   return (
     <Collapsible
@@ -353,30 +380,18 @@ function PickRow({
               </div>
             )}
             <ItemActions className="flex-wrap">
-              {p.kind !== "revisit" && (
-                <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => mark("solved")}>
-                  <CheckIcon data-icon="inline-start" />
-                  Already solved
-                </Button>
-              )}
-              <AlertDialog>
-                <AlertDialogTrigger render={<Button size="sm" variant="ghost" disabled={busy !== null} />}>
-                  <EyeOffIcon data-icon="inline-start" />
-                  Not interested
-                </AlertDialogTrigger>
-                <AlertDialogContent>
-                  <AlertDialogHeader>
-                    <AlertDialogTitle>Hide “{p.title}”?</AlertDialogTitle>
-                    <AlertDialogDescription>
-                      NextLeet won't suggest this problem again. There's no screen to undo this yet.
-                    </AlertDialogDescription>
-                  </AlertDialogHeader>
-                  <AlertDialogFooter>
-                    <AlertDialogCancel>Cancel</AlertDialogCancel>
-                    <AlertDialogAction onClick={() => mark("hide")}>Hide problem</AlertDialogAction>
-                  </AlertDialogFooter>
-                </AlertDialogContent>
-              </AlertDialog>
+              <Button size="sm" onClick={() => onAction("solved")}>
+                <CheckIcon data-icon="inline-start" />
+                Solved
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => onAction("gave_up")}>
+                <FlagIcon data-icon="inline-start" />
+                Gave up
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => onAction("hide")}>
+                <EyeOffIcon data-icon="inline-start" />
+                Not interested
+              </Button>
             </ItemActions>
           </div>
         </CollapsibleContent>

@@ -85,7 +85,11 @@ export function SettingsPage() {
       <SecretCard
         inputRef={cookieRef}
         title="Full solved list (LeetCode cookie)"
-        description={null}
+        description={
+          <a href={href("cookie-help")} target="_blank" rel="noreferrer" className="text-link hover:underline">
+            How do I find my cookie?
+          </a>
+        }
         active={!!status?.cookie}
         activeLabel={status?.cookie_expired ? "Expired" : "Connected"}
         expired={!!status?.cookie_expired}
