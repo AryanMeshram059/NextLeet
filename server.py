@@ -74,6 +74,11 @@ class ResolveBody(BaseModel):
     outcome: str   # "solved" or "gave_up"
 
 
+class SubtopicsBody(BaseModel):
+    problem: str
+    subtopics: List[str] = []   # empty = go back to the automatic mapping
+
+
 class KeyBody(BaseModel):
     value: str = ""
 
@@ -166,6 +171,11 @@ def mark(body: MarkBody):
 @app.post("/api/resolve")
 def resolve(body: ResolveBody):
     return _run(service.resolve_problem, body.problem, body.outcome)
+
+
+@app.post("/api/problem/subtopics")
+def problem_subtopics(body: SubtopicsBody):
+    return _run(service.set_problem_subtopics, body.problem, body.subtopics)
 
 
 @app.get("/api/coach")

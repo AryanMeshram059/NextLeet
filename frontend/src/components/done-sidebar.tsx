@@ -11,6 +11,7 @@ import {
   ListIcon,
   RefreshCwIcon,
   SettingsIcon,
+  TagsIcon,
   UserIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -47,6 +48,7 @@ import {
   SidebarMenuSubButton,
   SidebarMenuSubItem,
 } from "@/components/ui/sidebar"
+import { SubtopicSheet } from "@/components/problem-menu"
 import { api, errorMessage, type Attempt } from "@/lib/api"
 import { useAppState } from "@/lib/app-state"
 import { attemptStatus, daysAgo, formatChange, relativeDay, syncLabel } from "@/lib/format"
@@ -61,9 +63,9 @@ const FILTERS: { value: Filter; label: string; icon: React.ComponentType<{ class
 ]
 
 const BUCKETS: { label: string; test: (d: number | null) => boolean }[] = [
-  { label: "This week", test: (d) => d !== null && d < 7 },
-  { label: "This month", test: (d) => d !== null && d >= 7 && d < 31 },
-  { label: "Earlier", test: (d) => d !== null && d >= 31 },
+  { label: "Today", test: (d) => d === 0 },
+  { label: "This week", test: (d) => d !== null && d >= 1 && d < 7 }, // the 6 days before today
+  { label: "Earlier", test: (d) => d !== null && d >= 7 },
   { label: "Date unknown", test: (d) => d === null },
 ]
 
@@ -194,6 +196,7 @@ function AttemptItem({ attempt: a }: { attempt: Attempt }) {
   const { refreshData } = useAppState()
   const [hint, setHint] = React.useState(a.used_hint)
   const [busy, setBusy] = React.useState(false)
+  const [editing, setEditing] = React.useState(false)
   const Icon = a.solved ? CircleCheckIcon : CircleXIcon
 
   async function toggleHint(used: boolean) {
@@ -261,6 +264,13 @@ function AttemptItem({ attempt: a }: { attempt: Attempt }) {
               </SidebarMenuSubButton>
             </SidebarMenuSubItem>
           )}
+          <SidebarMenuSubItem>
+            <SidebarMenuSubButton render={<button type="button" />} onClick={() => setEditing(true)}>
+              <TagsIcon />
+              <span>Edit subtopics</span>
+            </SidebarMenuSubButton>
+            {editing && <SubtopicSheet problem={a} onClose={() => setEditing(false)} />}
+          </SidebarMenuSubItem>
           <SidebarMenuSubItem>
             <SidebarMenuSubButton render={<a href={a.url} target="_blank" rel="noreferrer" />}>
               <ExternalLinkIcon />

@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 DB_PATH = Path(__file__).parent / "data" / "coach.db"
-SCHEMA_VERSION = 4   # bump when the schema changes (see _migrate)
+SCHEMA_VERSION = 5   # bump when the schema changes (see _migrate)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -121,6 +121,14 @@ CREATE TABLE IF NOT EXISTS hidden_problems (
     PRIMARY KEY (user_id, problem_slug)
 );
 
+-- Subtopics a user corrected for a problem (the shared mapping guessed wrong).
+-- Re-applied whenever the mapping is rebuilt. Shared like the mapping itself.
+CREATE TABLE IF NOT EXISTS subtopic_overrides (
+    problem_slug TEXT NOT NULL,
+    subtopic_id  TEXT NOT NULL,
+    PRIMARY KEY (problem_slug, subtopic_id)
+);
+
 CREATE TABLE IF NOT EXISTS rating_history (
     user_id INTEGER NOT NULL REFERENCES users(id),
     day     TEXT NOT NULL,
@@ -149,9 +157,10 @@ def _migrate(conn):
     if version == SCHEMA_VERSION:
         return
     tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
-    if version in (2, 3):
+    if version in (2, 3, 4):
         # Upgrades that keep your data. Columns are added only if missing, so
         # switching between git branches (which may reset user_version) is safe.
+        # 4 -> 5 only adds a table (subtopic_overrides).
         cols = {r[1] for r in conn.execute("PRAGMA table_info(subtopic_ratings)")}
         if "breakdown" not in cols:   # 2 -> 3: rating breakdowns
             conn.execute("ALTER TABLE subtopic_ratings ADD COLUMN breakdown TEXT")

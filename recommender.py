@@ -26,6 +26,7 @@ MAX_PER_SUBTOPIC = 2       # keep the list varied
 STALE_DAYS = 30            # a subtopic needs revision after this long without practice
 REVISIT_SOLVED_DAYS = 60   # only re-suggest a solved problem after this long
 RETRY_AFTER_DAYS = 14      # a problem you gave up on can come back after this long
+HIDE_DAYS = 14             # "Not interested" lasts this long (2 weeks), then the problem may be suggested again
 
 
 def _state(conn, user_id, now):
@@ -82,7 +83,9 @@ def recommend(conn, user_id, limit=8, subtopics=None, difficulties=None, intervi
     for r in conn.execute("SELECT problem_slug, MAX(attempted_at) FROM attempts WHERE user_id = ? AND solved = 1 "
                           "GROUP BY problem_slug", (user_id,)):
         solved_at[r[0]] = r[1]
-    hidden = {r[0] for r in conn.execute("SELECT problem_slug FROM hidden_problems WHERE user_id = ?", (user_id,))}
+    hidden = {r[0] for r in conn.execute(
+        "SELECT problem_slug FROM hidden_problems WHERE user_id = ? AND hidden_at > ?",
+        (user_id, now - HIDE_DAYS * 86400))}
     gave_up = {r[0]: r[1] for r in conn.execute(
         "SELECT problem_slug, MAX(attempted_at) FROM attempts WHERE user_id = ? AND solved = 0 GROUP BY problem_slug",
         (user_id,))}
@@ -142,7 +145,8 @@ def recommend(conn, user_id, limit=8, subtopics=None, difficulties=None, intervi
         if kind in ("practice", "learned") and item.get("retry"):
             reason = "Retry: you attempted this before without solving it. " + reason
         return {"problem": p, "kind": kind, "reason": reason, "subtopic": focus, "subtopic_name": name(focus),
-                "subtopics": sorted(name(s) for s in item["subs"]), "badges": json.loads(p["badges"] or "[]")}
+                "subtopics": sorted(name(s) for s in item["subs"]), "subtopic_ids": sorted(item["subs"]),
+                "badges": json.loads(p["badges"] or "[]")}
 
     main, revision, used, per_sub = [], [], set(), defaultdict(int)
 

@@ -300,8 +300,13 @@ suggested again.", or "<AI error>. Showing plain recommendations."
 7. **Subtopic tags** (up to 3): the subtopics the problem trains
 8. **"Focus:" line** (AI coach only): the key idea to watch for, without spoilers
 9. **Actions:**
-   - "Already solved": the problem won't be suggested again (not shown on Revisit cards)
-   - "Not interested": hides the problem permanently
+   - "Solved" / "Gave up": recorded using LeetCode's own record of the problem
+     when it has one (if LeetCode disagrees with the button, LeetCode wins and
+     the toast says so); otherwise recorded as pressed
+   - "Not interested": hides the problem for 2 weeks (`HIDE_DAYS`), then it may be suggested again
+   - "⋯" menu: "Edit subtopics" opens a side sheet to correct which subtopics
+     the problem trains (also in the sidebar's problem list); ratings are
+     recalculated, and the correction survives re-mapping
 
 Revision and Revisit cards are **visually distinguishable** from normal
 picks and always appear **at the end** of the list (at most 2 per list).
@@ -448,7 +453,11 @@ showing directly to the user.
 | `GET /api/ask?q=&n=` | Recommendations (plain or from a request) | `overall`, `picks[]`, `understood` (`subtopics[]`, `difficulties[]`, `interview_only`, `count`, `not_learned[]`), `via`, `note` |
 | `GET /api/coach?q=&n=` | AI-ordered, explained picks | `ai` (bool), `overview`, `items[]` (pick fields + `why`, `focus`), `understood`, `note` |
 | `POST /api/log` `{problem, tries, hint, failed}` | Log attempt | `title`, `changes[]` (`topic`, `before`, `after`) |
+| `GET /api/attempts` | Problems you've attempted (latest attempt each), for the sidebar | list of `id`, `slug`, `title`, `number`, `difficulty`, `rating`, `badges[]`, `solved`, `tries`, `used_hint`, `source`, `attempted_at`, `subtopics[]`, `url` |
 | `POST /api/mark` `{problem, action: solved\|hide}` | Already solved / not interested | `title`, `action` |
+| `POST /api/resolve` `{problem, outcome: solved\|gave_up}` | A pick was solved or given up: reads your recent LeetCode submissions (two requests) for exact tries, else records it by hand | `title`, `outcome`, `found_on_leetcode`, `tries`, `changes[]` |
+| `POST /api/problem/subtopics` `{problem, subtopics: [ids]}` | Correct which subtopics a problem trains (empty list = back to automatic); recomputes ratings | `title`, `subtopics[]` (names), `custom`, `changes[]` |
+| `DELETE /api/user` | Delete the account and all its data (the problem catalogue stays) | `deleted`, `message` |
 | `POST /api/attempts/{id}/hint` `{used}` | Hint toggle | `title`, `used_hint`, `changes[]` |
 | `POST /api/settings/openrouter` `{value}` | Save/remove AI key (empty = remove) | `saved`, `message` |
 | `POST /api/settings/leetcode` `{value}` | Save/remove cookie (empty = remove) | `saved`, `message` |
@@ -472,6 +481,9 @@ few that have **no web UI yet** and could be designed in:
 - `hint <problem> [--undo]`: hint toggle by problem name (UI has it per recent row)
 - `recommend --topic <subtopic>`: filter by one subtopic (UI covers it via the plain-language box)
 - `init`, `sync --refresh` (re-download all problems), `set-key`, `set-cookie`, `serve`
+
+Progress page: each subtopic's bar shows today's rating gain as a green
+segment at its end (no number beside the name). The progress line shows the past 7 days.
 
 There is currently **no UI** for: viewing or undoing "Not interested"
 (hidden) problems, viewing problems marked "Already solved", switching the

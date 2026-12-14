@@ -90,50 +90,102 @@ class Taxonomy:
     def gates_for(self, tags):
         return {self.gates.get(t, self.default_gate) for t in tags}
 
-    def search(self, text):
-        """Plain-text match of what you typed to subtopics (no AI): aliases or
-        names written inside the text win (longest first), then fuzzy matching."""
-        import difflib
-        key = text.strip().lower()
-        if not key:
-            return []
-        singular = re.sub(r"(?<=[a-z])s\b", "", key)
+    def _names(self):
+        """Every way to write a subtopic: name, id and aliases, lowercase -> subtopic id."""
         names = {}
         for s in self.subtopics:
             for n in [s["name"].lower(), s["id"].replace("-", " ")] + [a.lower() for a in s.get("aliases", [])]:
                 names.setdefault(n, s["id"])
+        return names
+
+    def search(self, text):
+        """Plain-text match of what you typed to subtopics (no AI): aliases or
+        names written inside the text win (longest first), then fuzzy matching."""
+        key = text.strip().lower()
+        if not key:
+            return []
+        names = self._names()
         if key in names:
             return [names[key]]
-        inside = [n for n in names
-                  if re.search(rf"(?<![a-z0-9]){re.escape(n)}(?![a-z0-9])", key)
-                  or re.search(rf"(?<![a-z0-9]){re.escape(n)}(?![a-z0-9])", singular)]
+        inside = self.find_hits(key)
         if inside:
-            best = max(inside, key=len)
-            return [names[best]]
-        close = difflib.get_close_matches(key, list(names), n=1, cutoff=0.6)
-        return [names[close[0]]] if close else []
+            return [max(inside, key=lambda h: len(h[1]))[0]]
+        return [sid for sid, _ in self.fuzzy(key)[:1]]
 
-    def find_all(self, text):
-        """Every subtopic named inside a sentence ('graph and dp problems' -> both).
-        Longer names win where matches overlap."""
+    def fuzzy(self, text):
+        """Misspelled names ('dynamc programing', 'sliding windw'): the closest
+        subtopic for each 1-3 word phrase in the text, as [(subtopic id, name it
+        resembles)]. Needs a close match."""
+        import difflib
+        names = self._names()
+        words = re.findall(r"[a-z0-9']+", text.lower())
+        found = []
+        for size in (3, 2, 1):
+            for i in range(len(words) - size + 1):
+                phrase = " ".join(words[i:i + size])
+                if len(phrase) < 4:
+                    continue
+                close = difflib.get_close_matches(phrase, list(names), n=1, cutoff=0.8)
+                if close and names[close[0]] not in [sid for sid, _ in found]:
+                    found.append((names[close[0]], close[0]))
+            if found:
+                break
+        return found
+
+    def find_hits(self, text):
+        """Subtopic names written in a sentence: [(subtopic id, name matched)].
+        A word may carry an ending ('sorting' matches 'sort', 'stacks' matches
+        'stack'). Longer names win where matches overlap ('binary search tree'
+        beats 'binary search')."""
         key = text.lower()
-        names = {}
-        for s in self.subtopics:
-            for n in [s["name"].lower()] + [a.lower() for a in s.get("aliases", [])]:
-                names.setdefault(n, s["id"])
         hits = []
-        for n, sid in names.items():
-            for m in re.finditer(rf"(?<![a-z0-9]){re.escape(n)}s?(?![a-z0-9])", key):
-                hits.append((m.start(), m.end(), sid))
+        for n, sid in self._names().items():
+            for m in re.finditer(rf"(?<![a-z0-9]){re.escape(n)}(?:s|es|ing|ed)?(?![a-z0-9])", key):
+                hits.append((m.start(), m.end(), sid, n))
         hits.sort(key=lambda h: (-(h[1] - h[0]), h[0]))
         taken, found = [], []
-        for start, end, sid in hits:
+        for start, end, sid, n in hits:
             if any(start < e and end > s for s, e in taken):
                 continue
             taken.append((start, end))
-            if sid not in found:
-                found.append(sid)
-        return found
+            found.append((start, sid, n))
+        return [(sid, n) for _, sid, n in sorted(found)]
+
+    def find_all(self, text):
+        """Every subtopic named inside a sentence ('graph and dp problems' -> both)."""
+        return list(dict.fromkeys(sid for sid, _ in self.find_hits(text)))
+
+    def family(self, name):
+        """The whole group a broad word stands for ('dp' = all dynamic programming,
+        'graph' = all graph subtopics), or None if the word means one subtopic."""
+        parts = FAMILIES.get(name)
+        if not parts:
+            return None
+        ids = []
+        for part in parts:
+            ids += [part] if part in self.by_id else [s["id"] for s in self.subtopics if s["category"] == part]
+        return ids
+
+
+# Broad words that mean a whole family of subtopics, not just one.
+_DP = ["1-D DP", "2-D DP"]
+FAMILIES = {
+    "dp": _DP, "dynamic programming": _DP,
+    "graph": ["Graphs"], "graphs": ["Graphs"],
+    "tree": ["Trees"], "trees": ["Trees"],
+    "heap": ["Heap / Priority Queue"], "heaps": ["Heap / Priority Queue"],
+    "priority queue": ["Heap / Priority Queue"],
+    "backtracking": ["Backtracking"],
+    "binary search": ["Binary Search"],
+    "sliding window": ["sliding-window-fixed", "sliding-window-variable"],
+    "two pointers": ["Two Pointers"], "two pointer": ["Two Pointers"],
+    "stack": ["Stack"], "stacks": ["Stack"],
+    "linked list": ["Linked List"], "linked lists": ["Linked List"],
+    "trie": ["Tries"], "tries": ["Tries"],
+    "bit manipulation": ["Bit Manipulation"],
+    "bfs": ["tree-bfs", "graph-bfs", "multi-source-bfs", "graph-grid"],
+    "dfs": ["tree-dfs", "graph-dfs", "graph-grid"],
+}
 
 
 @lru_cache(maxsize=1)
@@ -202,13 +254,14 @@ def rebuild_mapping(conn):
         conn.execute("UPDATE problems SET importance = ?, excluded = ?, badges = ? WHERE slug = ?",
                      (importance, int(excluded), json.dumps(badges), slug))
     conn.executemany("INSERT INTO problem_subtopics (problem_slug, subtopic_id, matched) VALUES (?, ?, ?)", rows)
+    for slug in {r[0] for r in conn.execute("SELECT problem_slug FROM subtopic_overrides")}:
+        apply_override(conn, slug)   # the user's corrections beat the automatic rules
 
     # share[s][t] = fraction of tag t's problems that train subtopic s.
     tag_total, pair = {}, {}
     trained = {}
-    for slug, sid, m in rows:
-        if m:
-            trained.setdefault(slug, set()).add(sid)
+    for slug, sid in conn.execute("SELECT problem_slug, subtopic_id FROM problem_subtopics WHERE matched = 1"):
+        trained.setdefault(slug, set()).add(sid)
     for slug, tags in tags_by.items():
         for t in tags:
             tag_total[t] = tag_total.get(t, 0) + 1
@@ -218,6 +271,17 @@ def rebuild_mapping(conn):
     conn.executemany("INSERT INTO subtopic_tag_share (subtopic_id, tag_slug, share) VALUES (?, ?, ?)",
                      [(sid, t, n / tag_total[t]) for (sid, t), n in pair.items()])
     conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('taxonomy_hash', ?)", (taxonomy_hash(),))
+
+
+def apply_override(conn, slug):
+    """Make a problem train exactly the subtopics the user chose for it (and
+    require exactly those). Does nothing if it has no override."""
+    ids = [r[0] for r in conn.execute("SELECT subtopic_id FROM subtopic_overrides WHERE problem_slug = ?", (slug,))]
+    if not ids:
+        return
+    conn.execute("DELETE FROM problem_subtopics WHERE problem_slug = ?", (slug,))
+    conn.executemany("INSERT INTO problem_subtopics (problem_slug, subtopic_id, matched) VALUES (?, ?, 1)",
+                     [(slug, sid) for sid in ids])
 
 
 def ensure_mapping(conn):

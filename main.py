@@ -12,7 +12,7 @@
     python main.py hint <problem> [--undo]      you used a hint on a synced solve
     python main.py log <problem> [--tries N] [--hint] [--failed]
     python main.py solved <problem>             already solved: never recommend it
-    python main.py hide <problem>               never show this problem again
+    python main.py hide <problem>               hide this problem for 2 weeks
     python main.py coach [--topic T]            AI-ordered picks (needs OpenRouter key)
     python main.py set-key                      save your OpenRouter key
     python main.py set-cookie                   save your LeetCode cookie (full solved list)
@@ -193,7 +193,7 @@ def main():
     p.set_defaults(func=cmd_log)
 
     for action in ("solved", "hide"):
-        p = sub.add_parser(action, help="already solved" if action == "solved" else "never show again")
+        p = sub.add_parser(action, help="already solved" if action == "solved" else "hide for 2 weeks")
         p.add_argument("problem")
         p.set_defaults(func=cmd_mark(action))
 

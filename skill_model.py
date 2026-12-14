@@ -24,6 +24,7 @@ show exactly why a rating is what it is.
 import json
 import math
 import time
+from datetime import date, datetime
 
 import catalog
 import db
@@ -138,9 +139,37 @@ def profile_mix(profile):
     return {"Easy": e / total, "Medium": m / total, "Hard": h / total} if total else DEFAULT_MIX
 
 
+def start_of_today():
+    """Unix time of this morning's midnight (local time)."""
+    return int(datetime.combine(date.today(), datetime.min.time()).timestamp())
+
+
+def today_gains(conn, user):
+    """{subtopic_id: rating points earned by attempts dated today}.
+
+    The rating with every attempt, minus the rating as it would be without the
+    attempts made today. It depends on when you solved things, not on when the
+    app happened to sync, so catching up on yesterday's solves isn't 'today'."""
+    now = {sid: r["rating"] for sid, r in _compute(conn, user).items()}
+    before = {sid: r["rating"] for sid, r in _compute(conn, user, ignore_from=start_of_today()).items()}
+    return {sid: now[sid] - before[sid] for sid in now if sid in before}
+
+
 def recompute(conn, user):
     """Recompute every known subtopic's rating from scratch. Cheap (<0.1s), so
     it runs after every sync, log, hint change or topic change."""
+    uid = user["id"]
+    computed = _compute(conn, user)
+    conn.execute("DELETE FROM subtopic_ratings WHERE user_id = ?", (uid,))
+    for sid, r in computed.items():
+        conn.execute("""INSERT INTO subtopic_ratings (user_id, subtopic_id, rating, solved_count, last_practiced, breakdown)
+                        VALUES (?, ?, ?, ?, ?, ?)""",
+                     (uid, sid, r["rating"], r["solved_count"], r["last_practiced"], json.dumps(r["breakdown"])))
+
+
+def _compute(conn, user, ignore_from=None):
+    """Every known subtopic's rating, as {subtopic_id: {...}}. Nothing is written.
+    ignore_from: leave out attempts made at or after this unix time."""
     tax = catalog.taxonomy()
     uid = user["id"]
     known = {r[0] for r in conn.execute("SELECT subtopic_id FROM known_subtopics WHERE user_id = ?", (uid,))}
@@ -159,11 +188,13 @@ def recompute(conn, user):
         JOIN problems p ON p.slug = a.problem_slug
         JOIN problem_subtopics ps ON ps.problem_slug = a.problem_slug AND ps.matched = 1
         WHERE a.user_id = ?""", (uid,)).fetchall()
+    if ignore_from is not None:
+        rows = [r for r in rows if not (r["attempted_at"] and r["attempted_at"] >= ignore_from)]
     by_sub = {}
     for r in rows:
         by_sub.setdefault(r["sid"], []).append(r)
 
-    conn.execute("DELETE FROM subtopic_ratings WHERE user_id = ?", (uid,))
+    out = {}
     for sid in known:
         if sid not in tax.by_id:
             continue
@@ -207,6 +238,5 @@ def recompute(conn, user):
                      "credit": {b: round(c, 2) for b, c in credit.items()},
                      "quality": round(quality), "signals": len(signals),
                      "climb": round(rating - raw)}
-        conn.execute("""INSERT INTO subtopic_ratings (user_id, subtopic_id, rating, solved_count, last_practiced, breakdown)
-                        VALUES (?, ?, ?, ?, ?, ?)""",
-                     (uid, sid, rating, n, last, json.dumps(breakdown)))
+        out[sid] = {"rating": rating, "solved_count": n, "last_practiced": last, "breakdown": breakdown}
+    return out

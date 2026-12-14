@@ -27,13 +27,13 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty"
-import { Progress } from "@/components/ui/progress"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
 import { PageHeader } from "@/components/page-header"
 import { StrengthRadar } from "@/components/strength-radar"
 import type { SubtopicRating } from "@/lib/api"
 import { useAppState } from "@/lib/app-state"
+import { cn } from "@/lib/utils"
 
 export function ProgressPage() {
   const { stats } = useAppState()
@@ -67,6 +67,9 @@ export function ProgressPage() {
       <Card className="lg:col-span-3">
         <CardHeader>
           <CardTitle>Subtopic strengths</CardTitle>
+          <CardDescription>
+            Green shows the rating you gained today.
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <StrengthsList subtopics={stats?.subtopics} overall={stats?.overall ?? 0} />
@@ -159,14 +162,32 @@ const lineConfig = {
   overall: { label: "Overall level", color: "var(--chart-1)" },
 } satisfies ChartConfig
 
+const localDay = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+
+// The last 7 days (today and the 6 before), one point per day. The server stores
+// a level only on days you were active, so a quiet day keeps the previous level.
+// Days before your first recorded level are left out.
+function lastSevenDays(history: { day: string; overall: number }[]) {
+  const out: { day: string; overall: number }[] = []
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date()
+    d.setDate(d.getDate() - i)
+    const day = localDay(d)
+    const known = history.filter((h) => h.day <= day).at(-1)
+    if (known) out.push({ day, overall: known.overall })
+  }
+  return out
+}
+
 function ProgressCard() {
   const { stats } = useAppState()
-  const history = stats?.history ?? []
+  const history = lastSevenDays(stats?.history ?? [])
   return (
     <Card>
       <CardHeader>
         <CardTitle>Progress</CardTitle>
-        <CardDescription>Overall level per active day.</CardDescription>
+        <CardDescription>Overall level over the past 7 days.</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-1 flex-col gap-3">
         {history.length >= 2 && <HistorySummary history={history} />}
@@ -175,7 +196,7 @@ function ProgressCard() {
             <EmptyHeader>
               <EmptyTitle>Not enough days yet</EmptyTitle>
               <EmptyDescription>
-                The progress line grows by one point per day you sync or log.
+                The progress line grows by one point per day you sync or log; it shows the past 7 days.
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -215,6 +236,33 @@ function breakdownRows(t: SubtopicRating) {
   return rows
 }
 
+// One bar: the rating you started today with, then what you gained today in green.
+function RatingBar({
+  label,
+  filled,
+  gained,
+  className,
+}: {
+  label: string
+  filled: number
+  gained: number
+  className?: string
+}) {
+  return (
+    <div
+      role="progressbar"
+      aria-label={label}
+      aria-valuenow={Math.round(filled)}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      className={cn("flex h-1 w-full overflow-hidden rounded-full bg-muted", className)}
+    >
+      <div className="h-full bg-primary transition-all" style={{ width: `${filled - gained}%` }} />
+      {gained > 0 && <div className="h-full bg-green-500 transition-all" style={{ width: `${gained}%` }} />}
+    </div>
+  )
+}
+
 function StrengthsList({ subtopics, overall }: { subtopics?: SubtopicRating[]; overall: number }) {
   if (!subtopics) return <Skeleton className="h-96 w-full" />
   if (subtopics.length === 0)
@@ -233,6 +281,9 @@ function StrengthsList({ subtopics, overall }: { subtopics?: SubtopicRating[]; o
         {subtopics.map((t) => {
           const weak = t.rating < overall - 100
           const pct = Math.max(3, ((t.rating - min) / (max - min)) * 100)
+          // Today's gain is the last stretch of the same bar, in green.
+          // (At least a sliver, so a small gain is still visible.)
+          const gainedPct = t.today > 0 ? Math.min(pct, Math.max(1.5, (t.today / (max - min)) * 100)) : 0
           return (
             <Collapsible key={t.id}>
               <CollapsibleTrigger
@@ -251,9 +302,10 @@ function StrengthsList({ subtopics, overall }: { subtopics?: SubtopicRating[]; o
                   {weak && <Badge variant="destructive">weak</Badge>}
                 </span>
                 {/* Inline beside the name; drops below the name when the row is expanded. */}
-                <Progress
-                  value={pct}
-                  aria-label={`${t.name} rating`}
+                <RatingBar
+                  label={`${t.name} rating`}
+                  filled={pct}
+                  gained={gainedPct}
                   className="in-data-panel-open:col-span-2 in-data-panel-open:col-start-2 in-data-panel-open:row-start-2"
                 />
                 <span className="text-right font-mono text-sm tabular-nums in-data-panel-open:col-start-3 in-data-panel-open:row-start-1">

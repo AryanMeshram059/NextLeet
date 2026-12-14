@@ -131,6 +131,11 @@ Base UI with Tailwind CSS. FastAPI serves the built files from `frontend/dist`.
 - **Home**: what to solve next (scroll to step through the picks), the coach
   box (plain requests and `/learned`, `/log`, `/help`; AI mode turns it into a
   chat), your activity heatmap.
+  Without an AI key the box still understands plain requests: a count ("3",
+  "two", "a few"), difficulty words (easy/beginner, medium, hard/tough),
+  "interview", and topic names, including misspellings. A broad word means the
+  whole family ("dp", "graph", "trees", "bfs" cover every related subtopic you
+  know). Type `/` to list the commands; Tab picks the first.
 - **Progress**: overall level, progress over time, web map of interview
   subtopics, every subtopic's rating with its breakdown.
 - **Topics**: add what you learned, what to learn next, and the topic picker.
@@ -217,7 +222,7 @@ python main.py ask "3 medium dp problems for interviews"
 python main.py hint 739                    # you used a hint on a synced solve
 python main.py log 739 --tries 2           # also --hint, --failed
 python main.py solved 76                   # already solved
-python main.py hide 2537                   # never show again
+python main.py hide 2537                   # hide for 2 weeks
 python main.py coach                       # AI-ordered picks (OpenRouter key)
 python main.py set-key / set-cookie        # hidden input
 python main.py serve                       # start the server only (no setup, no browser)

@@ -8,10 +8,27 @@ export type Command =
   | { type: "error"; message: string }
 
 export const COMMAND_HELP = [
-  { usage: "/learned <what you learned>", example: "/learned video on monotonic stacks" },
-  { usage: "/log <problem> [tries N] [hint] [gave up]", example: "/log 739 tries 3 hint" },
-  { usage: "/help", example: "/help" },
+  {
+    name: "learned",
+    usage: "/learned <what you learned>",
+    summary: "Mark a topic as learned (boosts it for 2 weeks)",
+    example: "/learned video on monotonic stacks",
+  },
+  {
+    name: "log",
+    usage: "/log <problem> [tries N] [hint] [gave up]",
+    summary: "Record an attempt by number or title",
+    example: "/log 739 tries 3 hint",
+  },
+  { name: "help", usage: "/help", summary: "Show what you can type here", example: "/help" },
 ]
+
+/** Commands whose name starts with what's typed after the slash ("/le" -> learned). */
+export function matchCommands(input: string) {
+  const m = input.match(/^\/(\S*)$/)
+  if (!m) return []
+  return COMMAND_HELP.filter((c) => c.name.startsWith(m[1].toLowerCase()))
+}
 
 export function parseCommand(input: string): Command {
   const text = input.trim()
@@ -25,7 +42,7 @@ export function parseCommand(input: string): Command {
       if (!body) return { type: "error", message: "Type what you learned first, e.g. /learned dijkstra." }
       return { type: "learned", text: body }
     case "log": {
-      let problem = body
+      let problem = body.replace(/["“”'‘’]/g, "")   // /log "two sum" works too
       let tries: number | null = null
       const t = problem.match(/(?:--)?tries\s*=?\s*(\S+)/i)
       if (t) {
