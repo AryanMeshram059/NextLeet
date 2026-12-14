@@ -2,9 +2,12 @@ import type { RatingChange } from "@/lib/api"
 
 const DAY = 86400
 
+// Whole calendar days ago in local time: 0 = today, 1 = yesterday, ... (null if unknown).
+// A solve at 11pm last night is "yesterday", not "today", even if it was 5 hours ago.
 export function daysAgo(unix: number | null | undefined) {
   if (!unix) return null
-  return Math.floor((Date.now() / 1000 - unix) / DAY)
+  const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  return Math.max(0, Math.round((midnight(new Date()) - midnight(new Date(unix * 1000))) / (DAY * 1000)))
 }
 
 export function relativeDay(unix: number | null | undefined) {

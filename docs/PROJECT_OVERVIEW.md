@@ -36,8 +36,8 @@ what fits their level, and what matters for interviews.
 ### 1.3 Users and scope
 - **Single user per installation**, running locally (no accounts or login;
   the database is a local file).
-- Interfaces: a **web dashboard** (FastAPI + one HTML page) and a **command
-  line** with the same features.
+- Interfaces: a **web app** (FastAPI + a React frontend in `frontend/`) and a
+  **command line** with the same features.
 - Designed for interview preparation; non-DSA problems (SQL, shell,
   concurrency) are excluded.
 
@@ -85,8 +85,9 @@ what fits their level, and what matters for interviews.
 - Plain-language requests ("3 medium DP problems for interviews"), understood
   by the AI or a rule-based parser; the interpretation is shown.
 - "Ask AI coach": AI orders and explains up to 6 picks (overview, "why", "focus").
-- Per-pick actions: "Already solved" (never suggested again) and "Not
-  interested" (hidden permanently).
+- Per-pick actions: Solved / Gave up (LeetCode's record wins on conflict), "Edit
+  subtopics" (⋯ menu, also in the sidebar list), and "Not interested" (hidden
+  for 2 weeks, then it may return).
 - Revision picks for subtopics idle for 30+ days, at most one revisit of an
   old solve, and give-ups skipped for 14 days then offered as "Retry".
 
@@ -105,7 +106,7 @@ what fits their level, and what matters for interviews.
 | Web server | FastAPI 0.166 + Uvicorn 0.56 (plain `def` endpoints run in a worker thread) |
 | HTTP client | requests 2.33 |
 | Database | SQLite (single file `data/coach.db`) |
-| Frontend | One static page `static/index.html`: vanilla JavaScript, Chart.js 4.4 (CDN) for the radar and line charts; light/dark via `prefers-color-scheme` |
+| Frontend | React + TypeScript (Vite) in `frontend/`, shadcn/ui on Base UI, Tailwind CSS; built to `frontend/dist` and served by FastAPI. The older single page `static/index.html` remains as a fallback when the interface isn't built |
 | AI | OpenRouter chat completions API (free models), raw HTTP via requests |
 | Paper | LaTeX (IEEEtran, TikZ/pgfplots), built with Tectonic 0.17 or Overleaf |
 
@@ -128,7 +129,7 @@ Contest ratings ──┘         │               │
                                             │
                      ai_coach.py ──> service.py <── main.py (CLI)
                      (optional)          │
-                                    server.py (FastAPI) ──> static/index.html
+                                    server.py (FastAPI) ──> frontend/dist (React)
 ```
 
 **Principle:** numbers decide which problems are shown; the AI only
@@ -148,9 +149,11 @@ a problem or subtopic, and the app works fully without it.
 | `recommender.py` | Eligibility, scoring, diversity, revision/revisit/retry, learn-next (§8) |
 | `ai_coach.py` | OpenRouter calls: subtopic mapping, query parsing, pick explanations, key check |
 | `service.py` | All user-facing actions, shared by the CLI and the server |
-| `server.py` | FastAPI JSON API + serves the page |
+| `server.py` | FastAPI JSON API + serves the built React app |
 | `main.py` | Command line (argparse) |
-| `static/index.html` | The entire web UI |
+| `start.py` | One-command setup (packages, interface build) and launch |
+| `frontend/` | The web UI (React, shadcn/ui, Tailwind) |
+| `static/index.html` | Older single-page UI, used only when `frontend/dist` doesn't exist |
 
 ---
 
@@ -187,7 +190,10 @@ Per-user tables (every row has `user_id`, so multi-user support needs no schema 
 | `subtopic_ratings` | rating, solved_count, last_practiced, breakdown (JSON), deviation (unused; from the Glicko experiment) |
 | `attempts` | problem, solved, tries, used_hint, source, submission_id, attempted_at (0 = unknown) |
 | `history_fetched` | problems whose submission history was already read |
-| `hidden_problems` | "Not interested" problems |
+| `hidden_problems` | "Not interested" problems; hidden for 14 days (`recommender.HIDE_DAYS`), then eligible again |
+
+Shared table `subtopic_overrides` (problem, subtopic) holds the user's
+corrections to the automatic problem→subtopic mapping. Schema version 5.
 | `rating_history` | overall level per day |
 | `settings` | key/value: `openrouter_key`, `leetcode_session`, `cookie_expired`, `profile` (E/M/H totals + contest rating), `last_synced` |
 
@@ -311,7 +317,7 @@ interview problems.
 
 | Method & path | Purpose |
 |---|---|
-| `GET /` | The web page |
+| `GET /` | The web app (`frontend/dist`, or the older page if not built) |
 | `GET /api/status` | username, onboarded, synced, ai, cookie, cookie_expired, last_synced |
 | `POST /api/init` `{username, cookie}` | Sign up / switch account |
 | `POST /api/sync` | Sync now |
@@ -323,7 +329,11 @@ interview problems.
 | `GET /api/ask?q=&n=` | Recommendations from a plain-language request |
 | `GET /api/coach?q=&n=` | AI-ordered, explained recommendations |
 | `POST /api/log {problem, tries, hint, failed}` | Log attempt (returns rating changes) |
+| `GET /api/attempts` | Every attempted problem (latest attempt each) with difficulty, badges, subtopics |
 | `POST /api/mark {problem, action}` | `solved` or `hide` |
+| `POST /api/resolve {problem, outcome}` | `solved` or `gave_up` for a pick. LeetCode wins: reads your recent submissions (two requests, plus the problem's own history with a cookie) and records what LeetCode shows, even if it contradicts the button (`overridden`); only when LeetCode has nothing is it recorded as pressed. Returns rating changes |
+| `POST /api/problem/subtopics {problem, subtopics}` | Correct the subtopics a problem trains (stored in `subtopic_overrides`, re-applied on every re-map); empty list resets. Returns rating changes |
+| `DELETE /api/user` | Delete the account and all its data (catalogue stays) |
 | `POST /api/attempts/{id}/hint {used}` | Hint toggle (returns rating changes) |
 | `POST /api/settings/openrouter {value}` | Save/remove AI key |
 | `POST /api/settings/leetcode {value}` | Save/remove cookie (save also syncs) |
@@ -350,9 +360,11 @@ details are in `docs/APP_DESCRIPTION.md` §10.
 ```powershell
 git clone https://github.com/AryanMeshram059/nextleet.git
 cd nextleet
-pip install -r requirements.txt
-python main.py serve        # http://127.0.0.1:8000
+python start.py             # installs, builds the interface, opens http://127.0.0.1:8000
 ```
+Manual route: `pip install -r requirements.txt`, `npm install && npm run build`
+in `frontend/`, then `python main.py serve`. `python start.py --dev` runs the
+interface with hot reload on port 5173.
 The first run shows sign-up. Data lives in `data/coach.db` (git-ignored).
 Editing `taxonomy.json` triggers an automatic re-map on the next start.
 

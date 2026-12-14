@@ -45,7 +45,7 @@ import {
 import { Trace, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace"
 import { api, errorMessage } from "@/lib/api"
 import { useAppState } from "@/lib/app-state"
-import { COMMAND_HELP, parseCommand, type Command } from "@/lib/commands"
+import { COMMAND_HELP, matchCommands, parseCommand, type Command } from "@/lib/commands"
 import { formatChange, understoodLine } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
@@ -119,14 +119,22 @@ export function CoachPanel({ className }: { className?: string }) {
   const ai = aiMode
   const dictation = useDictation(setInput)
   // AI mode opens without a key, but nothing can be sent until one is saved.
-  const canSend = !thinking && (!ai || aiAvailable)
+  // Commands (/log, /learned, /help) don't need the AI, so they always go through.
+  const isCommand = input.trim().startsWith("/")
+  const canSend = !thinking && (!ai || aiAvailable || isCommand)
+  const suggestions = thinking ? [] : matchCommands(input)
+
+  function pickCommand(name: string) {
+    setInput(`/${name} `)
+    formRef.current?.querySelector("textarea")?.focus()
+  }
 
   async function run(cmd: Command): Promise<Reply> {
     if (cmd.type === "help")
       return {
         lines: [
           "Type a request in plain words to get problems in the centre, e.g. “3 medium DP problems for interviews”.",
-          ...COMMAND_HELP.map((c) => `${c.usage}  (e.g. ${c.example})`),
+          ...COMMAND_HELP.map((c) => `${c.usage}: ${c.summary}. For example: ${c.example}`),
         ],
       }
     if (cmd.type === "error") return { lines: [cmd.message], tone: "error" }
@@ -176,12 +184,13 @@ export function CoachPanel({ className }: { className?: string }) {
       if (r.added_prereqs.length) lines.push(`Also added prerequisites: ${r.added_prereqs.join(", ")}.`)
       if (r.note) lines.push(`(${r.note})`)
       refreshData()
-      if (recs.source === "plain" && !recs.query) loadRecs()
+      if (recs.source === "plain") loadRecs(recs.query)   // the newly learned topic changes the picks
       return { lines }
     }
 
     const r = await api.log(cmd.problem, cmd.tries, cmd.hint, cmd.failed)
     refreshData()
+    if (recs.source === "plain") loadRecs(recs.query)   // a problem you just logged shouldn't stay in the list
     return {
       lines: [`Logged ${r.title}.`, ...(r.changes.length ? r.changes.map(formatChange) : ["No rating changed."])],
     }
@@ -376,11 +385,39 @@ export function CoachPanel({ className }: { className?: string }) {
           }}
         >
           <div className="relative">
+          {/* Typing "/" lists the commands; click one, or press Tab for the first. */}
+          {suggestions.length > 0 && (
+            <div
+              role="listbox"
+              aria-label="Commands"
+              className="absolute inset-x-0 bottom-full z-10 mb-2 flex flex-col overflow-hidden rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg"
+            >
+              {suggestions.map((c) => (
+                <button
+                  key={c.name}
+                  type="button"
+                  role="option"
+                  aria-selected={false}
+                  className="flex w-full flex-col items-start gap-0.5 rounded-lg px-3 py-2 text-left outline-none hover:bg-accent focus-visible:bg-accent"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => pickCommand(c.name)}
+                >
+                  <span className="font-mono text-sm">{c.usage}</span>
+                  <span className="text-xs text-muted-foreground">{c.summary}</span>
+                </button>
+              ))}
+            </div>
+          )}
           <InputGroup className="relative rounded-2xl border-border bg-card shadow-lg focus-within:border-border! focus-within:ring-0! dark:bg-sidebar-accent">
             <InputGroupTextarea
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
+                if (e.key === "Tab" && suggestions.length > 0) {
+                  e.preventDefault()
+                  pickCommand(suggestions[0].name)
+                  return
+                }
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault()
                   formRef.current?.requestSubmit()

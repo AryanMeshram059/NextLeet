@@ -22,6 +22,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty"
+import { ProblemMenu } from "@/components/problem-menu"
 import { Item, ItemActions, ItemGroup } from "@/components/ui/item"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api, errorMessage, type Pick, type Stats } from "@/lib/api"
@@ -101,19 +102,29 @@ export function Recommendations() {
     try {
       if (action === "hide") {
         await api.mark(p.slug, "hide")
-        toast(`${p.title} won't be suggested again.`)
+        toast(`${p.title} is hidden for 2 weeks.`)
       } else {
         const r = await api.resolve(p.slug, action)
-        const how = r.found_on_leetcode
-          ? `found on LeetCode${r.tries ? `, ${r.tries} ${r.tries === 1 ? "try" : "tries"}` : ""}`
-          : "recorded"
-        toast.success(`${r.title}: ${action === "solved" ? "solved" : "gave up"} (${how}).`, {
-          description: r.changes.map(formatChange).join("\n") || undefined,
-        })
+        const tries = r.tries ? `, ${r.tries} ${r.tries === 1 ? "try" : "tries"}` : ""
+        const result = r.outcome === "solved" ? "solved" : "gave up"
+        const message = r.overridden
+          ? `${r.title}: LeetCode shows you ${r.outcome === "solved" ? "solved this" : "haven't solved this"}, so it's recorded as ${result}${tries}.`
+          : `${r.title}: ${result} (${r.found_on_leetcode ? `found on LeetCode${tries}` : "recorded"}).`
+        const show = r.overridden ? toast.warning : toast.success
+        show(message, { description: r.changes.map(formatChange).join("\n") || undefined })
         refreshData()
       }
     } catch (e) {
-      toast.error(errorMessage(e))
+      // Nothing was recorded: put the card back where it was.
+      const now = recsRef.current.picks
+      if (!now.some((x) => x.slug === p.slug)) {
+        const restored = [...now.slice(0, idx), p, ...now.slice(idx)]
+        recsRef.current = { ...recsRef.current, picks: restored }
+        setRecs({ picks: restored })
+        setFocused(p.slug)
+      }
+      toast.error(`${errorMessage(e)} ${p.title} is back in your list.`)
+      return
     }
 
     try {
@@ -343,6 +354,7 @@ function PickRow({
             {p.title}
           </a>
           <span className="ml-auto shrink-0 font-mono text-xs text-mute">#{p.id}</span>
+          <ProblemMenu problem={p} className="-my-1.5 -mr-2 self-center" />
         </div>
 
         <CollapsibleContent className="h-(--collapsible-panel-height) w-full overflow-hidden transition-[height,opacity] duration-300 ease-out data-ending-style:h-0 data-ending-style:opacity-0 data-starting-style:h-0 data-starting-style:opacity-0">

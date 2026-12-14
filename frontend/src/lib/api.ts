@@ -19,7 +19,7 @@ export type Breakdown = {
   level?: number
   bands?: { Easy?: number; Medium?: number; Hard?: number }
   need?: { Easy?: number; Medium?: number; Hard?: number }
-  credit?: number
+  credit?: { Easy?: number; Medium?: number; Hard?: number }
   quality?: number
   signals?: number
   climb?: number
@@ -31,6 +31,8 @@ export type SubtopicRating = {
   category: string
   rating: number
   rust: number
+  /** Rating points gained (or lost) since the start of today. */
+  today: number
   solved: number
   last_practiced: number | null
   breakdown: Breakdown
@@ -72,6 +74,7 @@ export type Attempt = {
   source: string
   attempted_at: number
   subtopics: string[]
+  subtopic_ids: string[]
   url: string
 }
 
@@ -88,6 +91,7 @@ export type Pick = {
   reason: string
   subtopic: string
   subtopics: string[]
+  subtopic_ids: string[]
   badges: string[]
   url: string
   why?: string
@@ -212,11 +216,22 @@ export const api = {
   resolve: (problem: string, outcome: "solved" | "gave_up") =>
     post<{
       title: string
-      outcome: string
+      /** What was recorded: LeetCode's answer when it has one, else what was pressed. */
+      outcome: "solved" | "gave_up"
+      pressed: "solved" | "gave_up"
+      /** LeetCode disagreed with the button, so LeetCode won. */
+      overridden: boolean
       found_on_leetcode: boolean
       tries: number | null
       changes: RatingChange[]
     }>("/api/resolve", { problem, outcome }),
+  setSubtopics: (problem: string, subtopics: string[]) =>
+    post<{
+      title: string
+      subtopics: string[]
+      custom: boolean
+      changes: RatingChange[]
+    }>("/api/problem/subtopics", { problem, subtopics }),
   mark: (problem: string, action: "solved" | "hide") =>
     post<{ title: string; action: string }>("/api/mark", { problem, action }),
   hint: (attemptId: number, used: boolean) =>

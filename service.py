@@ -175,7 +175,7 @@ def mark_learned(text=None, ids=None):
                 ids = ai_coach.map_subtopics(key, text, {s["id"]: s["name"] for s in tax.subtopics})
             except ai_coach.CoachUnavailable as exc:
                 via, note = "text", str(exc) if key else None
-                ids = tax.search(text)
+                ids = tax.find_all(text) or tax.search(text)
         ids = [i for i in ids if i in tax.by_id]
         if not ids:
             raise ValueError(f"Couldn't match '{text}' to a subtopic. Try a name like 'Dijkstra' or 'Sliding window'.")
@@ -211,11 +211,13 @@ def stats():
         rows = [r for r in conn.execute("SELECT * FROM subtopic_ratings WHERE user_id = ?", (user["id"],))
                 if r["subtopic_id"] in known and r["subtopic_id"] in tax.by_id]
         subs = []
+        gains = skill_model.today_gains(conn, user)
         for r in rows:
             eff = skill_model.effective_rating(r["rating"], r["last_practiced"], now)
             s = tax.by_id[r["subtopic_id"]]
             subs.append({"id": s["id"], "name": s["name"], "category": s["category"], "rating": round(eff),
                          "rust": round(r["rating"] - eff), "solved": r["solved_count"],
+                         "today": round(gains.get(s["id"], 0)),
                          "last_practiced": r["last_practiced"],
                          "breakdown": json.loads(r["breakdown"] or "{}")})
         subs.sort(key=lambda t: t["rating"], reverse=True)
@@ -253,13 +255,14 @@ def attempts():
             WHERE a.user_id = ?
             ORDER BY a.attempted_at DESC, a.id DESC
         """, (user["id"],)).fetchall()
-        subs = {}
+        subs, sub_ids = {}, {}
         for slug, sid in conn.execute("""
-            SELECT ps.problem_slug, ps.subtopic_id FROM problem_subtopics ps
+            SELECT DISTINCT ps.problem_slug, ps.subtopic_id FROM problem_subtopics ps
             JOIN attempts a ON a.problem_slug = ps.problem_slug AND a.user_id = ?
             WHERE ps.matched = 1""", (user["id"],)):
-            if sid in tax.by_id and tax.by_id[sid]["name"] not in subs.setdefault(slug, []):
-                subs[slug].append(tax.by_id[sid]["name"])
+            if sid in tax.by_id:
+                subs.setdefault(slug, []).append(tax.by_id[sid]["name"])
+                sub_ids.setdefault(slug, []).append(sid)
     out, seen = [], set()
     for r in rows:
         if r["slug"] in seen:
@@ -270,6 +273,7 @@ def attempts():
                     "badges": json.loads(r["badges"] or "[]"), "solved": bool(r["solved"]),
                     "tries": r["tries"], "used_hint": bool(r["used_hint"]), "source": r["source"],
                     "attempted_at": r["attempted_at"], "subtopics": subs.get(r["slug"], []),
+                    "subtopic_ids": sub_ids.get(r["slug"], []),
                     "url": f"https://leetcode.com/problems/{r['slug']}/"})
     return out
 
@@ -300,21 +304,56 @@ def _format(picks):
         "slug": s["problem"]["slug"], "id": s["problem"]["frontend_id"], "title": s["problem"]["title"],
         "difficulty": s["problem"]["difficulty"], "rating": round(s["problem"]["rating"]),
         "kind": s["kind"], "reason": s["reason"], "subtopic": s["subtopic_name"],
-        "subtopics": s["subtopics"], "badges": s["badges"],
+        "subtopics": s["subtopics"], "subtopic_ids": s["subtopic_ids"], "badges": s["badges"],
         "url": f"https://leetcode.com/problems/{s['problem']['slug']}/",
     } for s in picks]
 
 
-INTERVIEW_WORDS = re.compile(r"interview|placement|faang|maang|neetcode|blind|top interview|oa\b|online assessment", re.I)
+INTERVIEW_WORDS = re.compile(
+    r"interview|placement|faang|maang|neetcode|blind|top interview|oa\b|online assessment|must[- ]?do|classic|popular|famous",
+    re.I)
+
+DIFFICULTY_WORDS = {
+    "Easy": r"easy|easier|easiest|easies|beginner|beginners|simple|warm-?up|starter",
+    "Medium": r"medium|mediums|moderate|intermediate|mid-?level",
+    "Hard": r"hard|harder|hardest|hards|difficult|challenging|tough",
+}
+
+NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+                "ten": 10, "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20, "a couple": 2, "couple": 2,
+                "a few": 3, "few": 3, "several": 5, "a handful": 5, "handful": 5}
+_COUNT = re.compile(
+    r"(?<![\w/.\-])(\d{1,2}|" + "|".join(sorted(map(re.escape, NUMBER_WORDS), key=len, reverse=True)) + r")\b"
+    # not part of a topic name: "two pointers", "two sum", "2d dp", "1-d dp", "top 150"
+    r"(?!\s*(?:pointers?|heaps?|sums?\b|d\b|-|/))", re.I)
+
+
+def _parse_count(low):
+    """How many problems were asked for ('3', 'two', 'a few'), or 0."""
+    for m in _COUNT.finditer(low):
+        word = m.group(1).lower()
+        n = NUMBER_WORDS.get(word) or (int(word) if word.isdigit() else 0)
+        if 1 <= n <= 20:
+            return n
+    return 0
 
 
 def _parse_plain(text):
-    """No-AI understanding of a request: difficulty words, a number, 'interview', topic names."""
+    """No-AI understanding of a request: difficulty words, a number, 'interview',
+    topic names. Broad words stand for a whole family ('dp' = all dynamic
+    programming); misspelled topic names are matched by closeness.
+
+    "groups" keeps what each topic word stood for, so a family can later be
+    narrowed to the subtopics you actually know."""
     low = text.lower()
-    diffs = [d for d in ("Easy", "Medium", "Hard") if re.search(rf"\b{d.lower()}s?\b", low)]
-    num = re.search(r"\b([1-9]|1[0-9]|20)\b", low)
-    return {"subtopics": catalog.taxonomy().find_all(text), "difficulties": diffs,
-            "interview_only": bool(INTERVIEW_WORDS.search(low)), "count": int(num.group(1)) if num else 0}
+    tax = catalog.taxonomy()
+    diffs = [d for d, words in DIFFICULTY_WORDS.items() if re.search(rf"\b(?:{words})\b", low)]
+    hits = tax.find_hits(text) or tax.fuzzy(text)
+    groups = [tax.family(name) or [sid] for sid, name in hits]
+    # What to call a family when telling the user what was understood ("DP", "Graph").
+    labels = [(name.upper() if len(name) <= 3 else name.title()) if tax.family(name) else None for _, name in hits]
+    return {"subtopics": list(dict.fromkeys(sid for g in groups for sid in g)), "groups": groups, "labels": labels,
+            "difficulties": diffs, "interview_only": bool(INTERVIEW_WORDS.search(low)), "count": _parse_count(low)}
 
 
 def ask(text, limit=8):
@@ -337,13 +376,28 @@ def ask(text, limit=8):
         if parsed is None:
             parsed = _parse_plain(text)
         known = _known(conn, user["id"])
+        if parsed.get("groups"):
+            # "dp" means every DP subtopic, but only the ones you know (all of them if you know none yet).
+            parsed["subtopics"] = list(dict.fromkeys(
+                sid for g in parsed["groups"] for sid in ([x for x in g if x in known] or g)))
+        if via == "plain" and text and not (parsed["subtopics"] or parsed["difficulties"] or parsed["interview_only"]
+                                            or parsed["count"]):
+            note = ("I didn't recognise a topic, difficulty or number in that, so these are your usual picks. "
+                    "Try something like \u201c3 medium graph problems\u201d or \u201chard dp for interviews\u201d")
         unknown = [s for s in parsed["subtopics"] if s not in known]
         extra = _with_prereqs(unknown) if unknown else set()
         count = parsed["count"] or limit
         picks, overall = recommender.recommend(conn, user["id"], limit=count, subtopics=parsed["subtopics"],
                                                difficulties=parsed["difficulties"],
                                                interview_only=parsed["interview_only"], extra_known=extra)
-        understood = {"subtopics": [tax.by_id[s]["name"] for s in parsed["subtopics"]],
+        shown = [tax.by_id[s]["name"] for s in parsed["subtopics"]]
+        if parsed.get("groups"):   # a family word reads as one thing ("DP"), not a list of its subtopics
+            shown = []
+            for g, label in zip(parsed["groups"], parsed.get("labels") or [None] * len(parsed["groups"])):
+                chosen = [x for x in g if x in known] or g
+                shown += [label] if label and len(chosen) > 1 else [tax.by_id[x]["name"] for x in chosen]
+            shown = list(dict.fromkeys(shown))
+        understood = {"subtopics": shown,
                       "difficulties": parsed["difficulties"], "interview_only": parsed["interview_only"],
                       "count": count, "not_learned": [tax.by_id[s]["name"] for s in unknown]}
         return {"overall": overall, "picks": _format(picks), "understood": understood, "via": via, "note": note}
@@ -370,14 +424,21 @@ def log_attempt(problem, tries=None, hint=False, failed=False):
         return {"title": p["title"], "changes": _recompute_and_diff(conn, user, p["slug"])}
 
 
-def _recompute_and_diff(conn, user, slug):
-    """Recompute ratings and report how the problem's subtopics moved."""
-    before = {r["subtopic_id"]: r["rating"] for r in conn.execute(
+def _ratings(conn, user):
+    return {r["subtopic_id"]: r["rating"] for r in conn.execute(
         "SELECT subtopic_id, rating FROM subtopic_ratings WHERE user_id = ?", (user["id"],))}
+
+
+def _recompute_and_diff(conn, user, slug, before=None, also=()):
+    """Recompute ratings and report how the problem's subtopics moved.
+    `before` is the ratings from earlier (default: as they are right now);
+    `also` adds subtopics to report on besides the ones the problem trains now."""
+    if before is None:
+        before = _ratings(conn, user)
     skill_model.recompute(conn, user)
     tax = catalog.taxonomy()
     changes = []
-    for sid in skill_model.trained_subtopics(conn, slug):
+    for sid in dict.fromkeys([*skill_model.trained_subtopics(conn, slug), *also]):
         r = conn.execute("SELECT rating FROM subtopic_ratings WHERE user_id = ? AND subtopic_id = ?",
                          (user["id"], sid)).fetchone()
         if r and sid in before:
@@ -415,7 +476,8 @@ def set_hint(attempt_id, used=True):
 
 def mark_problem(problem, action):
     """'solved': you've done it before (no rating change, never recommended again
-    except as a rare revision pick). 'hide': never show it again."""
+    except as a rare revision pick). 'hide': don't show it for a long time
+    (recommender.HIDE_DAYS), then it may come back."""
     with db.connect() as conn:
         user = db.get_user(conn)
         p = _find_problem(conn, problem)
@@ -448,47 +510,57 @@ def resolve_problem(problem, outcome):
         user = db.get_user(conn)
         p = _find_problem(conn, problem)
         uid, slug = user["id"], p["slug"]
-        before = {r["subtopic_id"]: r["rating"] for r in conn.execute(
-            "SELECT subtopic_id, rating FROM subtopic_ratings WHERE user_id = ?", (uid,))}
+        before = _ratings(conn, user)
 
-        collector.sync_user(conn, user)   # quick: recent submissions, no full lists
+        collector.sync_user(conn, user, quick=True)   # just the recent submissions: two requests
         now = int(time.time())
-        if outcome == "solved":
-            row = conn.execute("""SELECT tries FROM attempts WHERE user_id = ? AND problem_slug = ? AND solved = 1
-                                  AND source = 'leetcode' ORDER BY attempted_at DESC LIMIT 1""", (uid, slug)).fetchone()
-            found = row is not None
-            tries = row["tries"] if row else None
-            if not found:
-                conn.execute("""INSERT INTO attempts (user_id, problem_slug, solved, source, attempted_at, applied)
-                                SELECT ?, ?, 1, 'marked', ?, 1
-                                WHERE NOT EXISTS (SELECT 1 FROM attempts WHERE user_id = ? AND problem_slug = ? AND solved = 1)""",
-                             (uid, slug, now, uid, slug))
+
+        # LeetCode's own record wins over the button. Only when LeetCode has
+        # nothing about this problem is the button taken at its word.
+        verdict, tries = collector.leetcode_verdict(conn, user, slug)
+        found = verdict is not None
+        final = verdict or outcome
+        if found:
+            collector.drop_conflicting_manual(conn, uid, slug, solved=(final == "solved"))
+        elif final == "solved":
+            conn.execute("""INSERT INTO attempts (user_id, problem_slug, solved, source, attempted_at, applied)
+                            SELECT ?, ?, 1, 'marked', ?, 1
+                            WHERE NOT EXISTS (SELECT 1 FROM attempts WHERE user_id = ? AND problem_slug = ? AND solved = 1)""",
+                         (uid, slug, now, uid, slug))
         else:
-            row = conn.execute("""SELECT tries FROM attempts WHERE user_id = ? AND problem_slug = ? AND solved = 0
-                                  AND source = 'leetcode-tried' AND attempted_at > ?""", (uid, slug, now - 7 * 86400)).fetchone()
-            found = row is not None
-            tries = row["tries"] if row else None
-            if not found:
-                conn.execute("""INSERT INTO attempts (user_id, problem_slug, solved, tries, used_hint, source, attempted_at, applied)
-                                VALUES (?, ?, 0, NULL, 0, 'manual', ?, 1)""", (uid, slug, now))
-        changes = _diff_since(conn, user, slug, before)
-        return {"title": p["title"], "outcome": outcome, "found_on_leetcode": found, "tries": tries,
-                "changes": changes}
+            conn.execute("""INSERT INTO attempts (user_id, problem_slug, solved, tries, used_hint, source, attempted_at, applied)
+                            VALUES (?, ?, 0, NULL, 0, 'manual', ?, 1)""", (uid, slug, now))
+        changes = _recompute_and_diff(conn, user, slug, before)
+        return {"title": p["title"], "outcome": final, "pressed": outcome, "overridden": found and final != outcome,
+                "found_on_leetcode": found, "tries": tries, "changes": changes}
 
 
-def _diff_since(conn, user, slug, before):
-    """Recompute ratings and report how the problem's subtopics moved since `before`."""
-    skill_model.recompute(conn, user)
+def set_problem_subtopics(problem, subtopic_ids):
+    """The automatic subtopic rules guessed wrong: the user says which subtopics
+    a problem really trains. Kept across re-mapping; ratings are recomputed.
+    An empty list removes the correction and goes back to the automatic mapping."""
     tax = catalog.taxonomy()
-    changes = []
-    for sid in skill_model.trained_subtopics(conn, slug):
-        r = conn.execute("SELECT rating FROM subtopic_ratings WHERE user_id = ? AND subtopic_id = ?",
-                         (user["id"], sid)).fetchone()
-        if r and sid in before:
-            changes.append({"topic": tax.by_id[sid]["name"] if sid in tax.by_id else sid,
-                            "before": round(before[sid]), "after": round(r["rating"])})
-    _snapshot(conn, user["id"])
-    return changes
+    ids = list(dict.fromkeys(subtopic_ids or []))
+    bad = [i for i in ids if i not in tax.by_id]
+    if bad:
+        raise ValueError(f"Unknown subtopic '{bad[0]}'.")
+    with db.connect() as conn:
+        user = db.get_user(conn)
+        p = _find_problem(conn, problem)
+        slug = p["slug"]
+        before = _ratings(conn, user)
+        old = skill_model.trained_subtopics(conn, slug)
+        conn.execute("DELETE FROM subtopic_overrides WHERE problem_slug = ?", (slug,))
+        if ids:
+            conn.executemany("INSERT INTO subtopic_overrides (problem_slug, subtopic_id) VALUES (?, ?)",
+                             [(slug, i) for i in ids])
+            catalog.apply_override(conn, slug)
+        else:
+            catalog.rebuild_mapping(conn)   # back to the rules (about a second)
+        changes = _recompute_and_diff(conn, user, slug, before, also=old)
+        return {"title": p["title"], "subtopics": [tax.by_id[i]["name"] for i in skill_model.trained_subtopics(conn, slug)
+                                                   if i in tax.by_id],
+                "custom": bool(ids), "changes": changes}
 
 
 # ---------- settings ----------
